@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local notes / agent context (not shared)
+CLAUDE.md
+docs/
+
+# Project data and artifacts
+data/
+checkpoints/
+runs/
+outputs/
+cache/
+wandb/
+*.pt
+*.pth
+*.npz
