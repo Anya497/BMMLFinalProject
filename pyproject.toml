@@ -1,0 +1,35 @@
+[project]
+name = "drl-ft"
+version = "0.1.0"
+description = "Distributional-reward RL fine-tuning of flow matching models (Track 1, Flow-GRPO, CIFAR-10)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch",
+    "torchvision",
+    "torchcfm",
+    "numpy",
+    "scipy",
+    "matplotlib",
+    "tqdm",
+    "torch-fidelity",
+    "pyarrow>=26.0.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/drlft"]
+
+[tool.uv]
+package = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
