@@ -1,0 +1,25 @@
+"""Flow matching: linear path x_t = t * x1 + (1 - t) * x0, target velocity x1 - x0."""
+
+import torch
+import torch.nn.functional as F
+
+
+def fm_loss(net, x1: torch.Tensor) -> torch.Tensor:
+    x0 = torch.randn_like(x1)
+    t = torch.rand(x1.shape[0], device=x1.device)
+    tb = t.view(-1, *([1] * (x1.dim() - 1)))
+    xt = tb * x1 + (1 - tb) * x0
+    v = net(t, xt)
+    return F.mse_loss(v.float(), x1 - x0)
+
+
+@torch.no_grad()
+def sample_euler(net, n: int, shape, steps: int = 100, device="cuda", amp: bool = True, generator=None):
+    """Deterministic Euler ODE sampler from t=0 (noise) to t=1 (data)."""
+    x = torch.randn(n, *shape, device=device, generator=generator)
+    ts = torch.linspace(0, 1, steps + 1, device=device)
+    for k in range(steps):
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
+            v = net(ts[k].expand(n), x)
+        x = x + v.float() * (ts[k + 1] - ts[k])
+    return x
