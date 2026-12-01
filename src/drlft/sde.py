@@ -37,11 +37,16 @@ def _bcast(t: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
     return t.view(-1, *([1] * (x.dim() - 1))) if t.dim() > 0 else t
 
 
-def sde_step_mean_std(net, x: torch.Tensor, t: torch.Tensor, dt: torch.Tensor, sigma_fn, amp: bool = True):
+def sde_step_mean_std(net, x: torch.Tensor, t: torch.Tensor, dt: torch.Tensor, sigma_fn, amp: bool = False):
     """Mean and std of the Gaussian transition X_{t+dt} | X_t = x. t is a scalar tensor.
 
     Returns (mean, std, v) with mean/v in float32 and std a scalar tensor. v is returned so callers can build
     the KL regulariser u = (b_theta - b_ref) / sigma without another forward pass.
+
+    amp=False by default on purpose. log pi sums over all 3072 pixel dims, so bf16 rounding of v shows up in
+    log pi as 0.03-0.2 nats of noise whenever the batch composition differs from the rollout (measured on the
+    CIFAR UNet, 01.12), comparable to or larger than a real policy change and to the PPO clip window.
+    fp32 (TF32 matmuls are fine) keeps the noise below 0.01 nats. Use amp=True only for plain sampling.
     """
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp and x.is_cuda):
         v = net(t.expand(x.shape[0]), x)
@@ -68,14 +73,14 @@ class Trajectory:
 
 @torch.no_grad()
 def sde_rollout(net, n: int, shape, n_steps: int = 10, sigma_fn=None, device="cuda", generator=None,
-                ode_last_step: bool = True, amp: bool = True) -> Trajectory:
+                ode_last_step: bool = True, amp: bool = False) -> Trajectory:
     """Sample n trajectories with Euler-Maruyama.
 
     ode_last_step: the step into t=1 has sigma(t_{N-1}) > 0, which adds visible noise to the final image.
     If True, the last step is deterministic (mean only) and its logp is 0 (it does not depend on the policy
     through any random choice, so it is excluded from the GRPO ratio). Flow-GRPO-style SDE samplers usually
     keep it stochastic; flip this to compare.
-    amp: bf16 forward. Must match how log-probs are recomputed during training, see sde_step_mean_std.
+    amp: bf16 forward, only for plain sampling (eval); keep False for GRPO, see sde_step_mean_std.
     """
     ts = time_grid(n_steps, device)
     if sigma_fn is None:
