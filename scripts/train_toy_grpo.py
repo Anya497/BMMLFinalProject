@@ -3,8 +3,12 @@
 Rewards: mmd | energy | drl, with phi=id (2D points). Modes: beta0 | beta_static | beta_iterative.
 Reports MMD^2 and W2 against reference data.
 
+Checkpoints (--ckpt_dir) store {"model", "net_ref", "step", "net_kwargs", "config", "eval"};
+reconstruct with ToyVelocityNet(**net_kwargs) and load_state_dict(ck["model"]).
+
 Example:
-  uv run python scripts/train_toy_grpo.py --dataset gmm8 --reward mmd --mode beta0 --base_step 1000 --iters 2000
+  uv run python scripts/train_toy_grpo.py --dataset gmm8 --reward mmd --mode beta0 \
+      --base_step 1000 --iters 2000 --ckpt_dir runs/toy_grpo/checkpoints/gmm8_mmd_beta0
 """
 
 from __future__ import annotations
@@ -23,14 +27,15 @@ from drlft.sde import FlowGRPOSigma, sde_rollout
 from drlft.toy import DATASETS, ToyVelocityNet, mmd2, sample_ode, w2
 
 
-def load_toy_base(dataset: str, base_step: int, device: str = "cpu") -> ToyVelocityNet:
+def load_toy_base(dataset: str, base_step: int, device: str = "cpu") -> tuple[ToyVelocityNet, dict]:
     ck = torch.load(Path("checkpoints/toy") / f"{dataset}.pt", map_location=device, weights_only=False)
     snaps = ck["snapshots"]
     if base_step not in snaps:
         raise ValueError(f"base_step {base_step} not in {sorted(snaps)}")
-    net = ToyVelocityNet(**ck.get("net_kwargs", {})).to(device)
+    net_kwargs = ck.get("net_kwargs", {})
+    net = ToyVelocityNet(**net_kwargs).to(device)
     net.load_state_dict(snaps[base_step])
-    return net
+    return net, net_kwargs
 
 
 def make_reward(kind: str, ref: torch.Tensor, net: torch.Tensor | None = None, device: str = "cpu",
@@ -58,6 +63,22 @@ def evaluate(net: ToyVelocityNet, ref: torch.Tensor, n: int = 2000, device: str 
     return {"w2": w2(x, ref), "mmd2": mmd2(x, ref)}
 
 
+def save_checkpoint(path: Path, net: ToyVelocityNet, net_ref: ToyVelocityNet | None, step: int,
+                    net_kwargs: dict, args, eval_row: dict | None = None) -> None:
+    """Save a toy GRPO checkpoint reconstructable with ToyVelocityNet(**net_kwargs)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cfg = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+    payload = {
+        "model": {k: v.detach().cpu() for k, v in net.state_dict().items()},
+        "net_ref": None if net_ref is None else {k: v.detach().cpu() for k, v in net_ref.state_dict().items()},
+        "step": step,
+        "net_kwargs": net_kwargs,
+        "config": cfg,
+        "eval": eval_row,
+    }
+    torch.save(payload, path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", choices=sorted(DATASETS), default="gmm8")
@@ -80,13 +101,17 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--ckpt_dir", type=Path, default=None,
+                    help="save model checkpoints here (last.pt plus periodic step files)")
+    ap.add_argument("--save_every", type=int, default=0,
+                    help="save an intermediate checkpoint every N iterations (0 = only final)")
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
     device = args.device
     data_sampler = DATASETS[args.dataset]
     ref = data_sampler(args.n_ref, generator=torch.Generator().manual_seed(123))
-    base = load_toy_base(args.dataset, args.base_step, device=device)
+    base, net_kwargs = load_toy_base(args.dataset, args.base_step, device=device)
     net = copy.deepcopy(base).to(device)
 
     reward_obj = make_reward(args.reward, ref, net=base, device=device, seed=args.seed)
@@ -109,6 +134,7 @@ def main():
     eval0 = evaluate(net, ref, n=args.n_eval, device=device)
     history.append({"iter": 0, **eval0, "reward_mean": None})
     print(json.dumps({"iter": 0, **eval0}), flush=True)
+    last_row = history[0]
     for it in range(1, args.iters + 1):
         m = trainer.train_step(args.batch)
         if args.mode == "beta_iterative" and net_ref is not None and it % args.anchor_refresh == 0:
@@ -118,8 +144,12 @@ def main():
             ev = evaluate(net, ref, n=args.n_eval, device=device)
             row = {"iter": it, **ev, **{k: float(v) for k, v in m.items()}}
             history.append(row)
+            last_row = row
             print(json.dumps({"iter": it, "w2": ev["w2"], "mmd2": ev["mmd2"], "reward_mean": m["reward_mean"]}), flush=True)
             out.write_text(json.dumps({"args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, "history": history, "seconds": time.time() - t0}, indent=2))
+        if args.ckpt_dir is not None and (it == args.iters or (args.save_every > 0 and it % args.save_every == 0)):
+            save_checkpoint(args.ckpt_dir / f"ckpt_{it:05d}.pt", net, net_ref, it, net_kwargs, args, last_row)
+            save_checkpoint(args.ckpt_dir / "last.pt", net, net_ref, it, net_kwargs, args, last_row)
 
     result = {
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
