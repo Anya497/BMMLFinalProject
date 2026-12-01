@@ -18,6 +18,8 @@ from dataclasses import dataclass
 
 import torch
 
+from drlft.utils import amp_dtype
+
 
 @dataclass
 class FlowGRPOSigma:
@@ -48,7 +50,7 @@ def sde_step_mean_std(net, x: torch.Tensor, t: torch.Tensor, dt: torch.Tensor, s
     CIFAR UNet, 01.12), comparable to or larger than a real policy change and to the PPO clip window.
     fp32 (TF32 matmuls are fine) keeps the noise below 0.01 nats. Use amp=True only for plain sampling.
     """
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp and x.is_cuda):
+    with torch.autocast("cuda", dtype=amp_dtype(), enabled=amp and x.is_cuda):
         v = net(t.expand(x.shape[0]), x)
     v = v.float()
     sigma = sigma_fn(t)

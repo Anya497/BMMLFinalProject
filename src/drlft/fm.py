@@ -3,6 +3,8 @@
 import torch
 import torch.nn.functional as F
 
+from drlft.utils import amp_dtype
+
 
 def fm_loss(net, x1: torch.Tensor) -> torch.Tensor:
     x0 = torch.randn_like(x1)
@@ -19,7 +21,7 @@ def sample_euler(net, n: int, shape, steps: int = 100, device="cuda", amp: bool 
     x = torch.randn(n, *shape, device=device, generator=generator)
     ts = torch.linspace(0, 1, steps + 1, device=device)
     for k in range(steps):
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
+        with torch.autocast("cuda", dtype=amp_dtype(), enabled=amp):
             v = net(ts[k].expand(n), x)
         x = x + v.float() * (ts[k + 1] - ts[k])
     return x

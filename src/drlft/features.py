@@ -8,6 +8,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from drlft.utils import amp_dtype
+
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -43,7 +45,7 @@ class DinoFeatures(nn.Module):
         x = x_uint8.float() / 255.0
         x = F.interpolate(x, size=self.size, mode="bicubic", align_corners=False).clamp(0, 1)
         x = (x - self.mean) / self.std
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=x.is_cuda):
+        with torch.autocast("cuda", dtype=amp_dtype(), enabled=x.is_cuda):
             return self.net(x).float()
 
 
