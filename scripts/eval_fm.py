@@ -1,0 +1,92 @@
+"""Evaluate FM checkpoints: FID (Inception, vs train 50k), Precision/Recall (Inception, k=3, vs n random train
+images), FD_DINO (DINOv2-S, vs train 50k). Samples come from the deterministic Euler ODE sampler.
+
+Needs cache/ from scripts/cache_features.py. Appends one JSON line per checkpoint to --out.
+
+Run: uv run python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0050000.pt [...] --n 10000 --steps 100
+"""
+
+import argparse
+import json
+import time
+import warnings
+from pathlib import Path
+
+import torch
+
+from drlft.data import to_uint8
+from drlft.features import DinoFeatures, InceptionFeatures
+from drlft.fm import sample_euler
+from drlft.metrics import frechet_distance, gaussian_stats, precision_recall
+from drlft.models import load_cifar_ema
+
+warnings.filterwarnings("ignore")
+
+
+class Evaluator:
+    """Holds extractors and real reference statistics; evaluates a set of generated uint8 images."""
+
+    def __init__(self, cache: Path = Path("cache"), n_pr: int = 10000, seed: int = 0):
+        self.incep = InceptionFeatures().cuda()
+        self.dino = DinoFeatures().cuda()
+        real_i = torch.load(cache / "cifar10_train_inception.pt")
+        real_d = torch.load(cache / "cifar10_train_dino.pt")
+        self.stats_i = gaussian_stats(real_i)
+        self.stats_d = gaussian_stats(real_d)
+        g = torch.Generator().manual_seed(seed)
+        self.real_pr = real_i[torch.randperm(real_i.shape[0], generator=g)[:n_pr]]
+
+    @torch.no_grad()
+    def __call__(self, imgs_uint8: torch.Tensor, bs: int = 500) -> dict:
+        fi, fd = [], []
+        for i in range(0, imgs_uint8.shape[0], bs):
+            x = imgs_uint8[i : i + bs].cuda()
+            fi.append(self.incep(x).cpu())
+            fd.append(self.dino(x).cpu())
+        fi, fd = torch.cat(fi), torch.cat(fd)
+        prec, rec = precision_recall(self.real_pr[: fi.shape[0]], fi)
+        return dict(
+            fid=frechet_distance(*gaussian_stats(fi), *self.stats_i),
+            fd_dino=frechet_distance(*gaussian_stats(fd), *self.stats_d),
+            precision=prec,
+            recall=rec,
+        )
+
+
+@torch.no_grad()
+def generate(net, n: int, steps: int, seed: int, bs: int = 500) -> torch.Tensor:
+    g = torch.Generator(device="cuda").manual_seed(seed)
+    out = [to_uint8(sample_euler(net, min(bs, n - i), (3, 32, 32), steps=steps, generator=g)).cpu() for i in range(0, n, bs)]
+    return torch.cat(out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ckpt", type=Path, nargs="+", required=True)
+    ap.add_argument("--n", type=int, default=10000)
+    ap.add_argument("--steps", type=int, default=100, help="Euler steps of the eval ODE sampler")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--out", type=Path, default=Path("runs/eval_fm.jsonl"))
+    args = ap.parse_args()
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.benchmark = True
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+
+    ev = Evaluator()
+    for ck in args.ckpt:
+        t0 = time.time()
+        net = load_cifar_ema(ck)
+        fwd = torch.compile(net) if args.compile else net
+        imgs = generate(fwd, args.n, args.steps, args.seed)
+        t_gen = time.time() - t0
+        rec = dict(ckpt=str(ck), step=torch.load(ck, map_location="cpu", weights_only=False)["step"],
+                   n=args.n, steps=args.steps, seed=args.seed, **ev(imgs), t_gen=t_gen, t_total=time.time() - t0)
+        print(json.dumps(rec), flush=True)
+        with open(args.out, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+
+
+if __name__ == "__main__":
+    main()
