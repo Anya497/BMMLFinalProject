@@ -173,3 +173,35 @@ class FeatureReward:
     @torch.no_grad()
     def __call__(self, x: torch.Tensor) -> torch.Tensor:
         return self.reward(self.phi(x))
+
+
+def load_discriminator(path, device: str = "cuda") -> Discriminator:
+    """Load a discriminator saved by scripts/train_discriminator.py."""
+    ck = torch.load(path, map_location=device, weights_only=False)
+    disc = Discriminator(**ck["config"]).to(device)
+    disc.load_state_dict(ck["state"])
+    return disc.eval().requires_grad_(False)
+
+
+def make_cifar_reward(kind: str, device: str = "cuda", disc_path=None, cache_dir="cache", **kwargs) -> FeatureReward:
+    """x in [-1, 1] (B, 3, 32, 32) -> reward (B,) on DINOv2-S features.
+
+    kind='drl': static discriminator logit (needs disc_path, e.g. checkpoints/disc/base20k.pt);
+    kind='mmd' / 'energy': online batch rewards against cached train DINOv2 features.
+    Extra kwargs go to the reward class (e.g. n_ref, scales, clip, kind for DiscriminatorReward via drl_kind).
+    """
+    from pathlib import Path
+
+    from drlft.data import to_uint8
+    from drlft.features import DinoFeatures
+
+    dino = DinoFeatures().to(device)
+    phi = lambda x: dino(to_uint8(x))  # noqa: E731
+    if kind == "drl":
+        return FeatureReward(phi, DiscriminatorReward(load_discriminator(disc_path, device), kind=kwargs.pop("drl_kind", "rkl"), **kwargs))
+    ref = torch.load(Path(cache_dir) / "cifar10_train_dino.pt").to(device)
+    if kind == "mmd":
+        return FeatureReward(phi, MMDReward(ref, **kwargs))
+    if kind == "energy":
+        return FeatureReward(phi, EnergyReward(ref, **kwargs))
+    raise ValueError(kind)
