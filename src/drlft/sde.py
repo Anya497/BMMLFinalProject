@@ -68,13 +68,14 @@ class Trajectory:
 
 @torch.no_grad()
 def sde_rollout(net, n: int, shape, n_steps: int = 10, sigma_fn=None, device="cuda", generator=None,
-                ode_last_step: bool = True) -> Trajectory:
+                ode_last_step: bool = True, amp: bool = True) -> Trajectory:
     """Sample n trajectories with Euler-Maruyama.
 
     ode_last_step: the step into t=1 has sigma(t_{N-1}) > 0, which adds visible noise to the final image.
     If True, the last step is deterministic (mean only) and its logp is 0 (it does not depend on the policy
     through any random choice, so it is excluded from the GRPO ratio). Flow-GRPO-style SDE samplers usually
     keep it stochastic; flip this to compare.
+    amp: bf16 forward. Must match how log-probs are recomputed during training, see sde_step_mean_std.
     """
     ts = time_grid(n_steps, device)
     if sigma_fn is None:
@@ -82,7 +83,7 @@ def sde_rollout(net, n: int, shape, n_steps: int = 10, sigma_fn=None, device="cu
     x = torch.randn(n, *shape, device=device, generator=generator)
     xs, logps = [x], []
     for k in range(n_steps):
-        mean, std, _ = sde_step_mean_std(net, x, ts[k], ts[k + 1] - ts[k], sigma_fn)
+        mean, std, _ = sde_step_mean_std(net, x, ts[k], ts[k + 1] - ts[k], sigma_fn, amp=amp)
         if ode_last_step and k == n_steps - 1:
             x = mean
             logps.append(torch.zeros(n, device=device))
