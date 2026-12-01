@@ -13,3 +13,13 @@ def make_cifar_unet(**overrides) -> nn.Module:
     from torchcfm.models.unet.unet import UNetModelWrapper
 
     return UNetModelWrapper(**{**CIFAR_UNET, **overrides})
+
+
+def load_cifar_ema(path, device: str = "cuda") -> nn.Module:
+    """Load EMA weights saved by scripts/train_fm.py (ema_XXXXXXX.pt or last.pt)."""
+    import torch
+
+    st = torch.load(path, map_location=device, weights_only=False)
+    net = make_cifar_unet().to(device)
+    net.load_state_dict(st["ema"])
+    return net.eval().requires_grad_(False)
