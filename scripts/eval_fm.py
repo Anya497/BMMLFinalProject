@@ -24,18 +24,34 @@ from drlft.sde import FlowGRPOSigma, sde_rollout
 warnings.filterwarnings("ignore")
 
 
+def make_inception_reference(real_feats: torch.Tensor, n_pr: int = 10000, seed: int = 0) -> dict:
+    """FID statistics of the full train set plus a fixed random subset of features for precision/recall."""
+    mu, sigma = gaussian_stats(real_feats)
+    g = torch.Generator().manual_seed(seed)
+    return dict(mu=mu, sigma=sigma, pr_feats=real_feats[torch.randperm(real_feats.shape[0], generator=g)[:n_pr]],
+                n_pr=n_pr, seed=seed)
+
+
+def load_inception_reference(cache: Path, n_pr: int = 10000, seed: int = 0) -> dict:
+    """Use the compact reference file if present (shipped in the data archive), else build it from full features."""
+    compact = cache / "cifar10_train_inception_ref.pt"
+    if compact.exists():
+        ref = torch.load(compact, weights_only=False)
+        if ref["n_pr"] >= n_pr and ref["seed"] == seed:
+            ref["pr_feats"] = ref["pr_feats"][:n_pr]
+            return ref
+    return make_inception_reference(torch.load(cache / "cifar10_train_inception.pt"), n_pr, seed)
+
+
 class Evaluator:
     """Holds extractors and real reference statistics; evaluates a set of generated uint8 images."""
 
     def __init__(self, cache: Path = Path("cache"), n_pr: int = 10000, seed: int = 0):
         self.incep = InceptionFeatures().cuda()
         self.dino = DinoFeatures().cuda()
-        real_i = torch.load(cache / "cifar10_train_inception.pt")
-        real_d = torch.load(cache / "cifar10_train_dino.pt")
-        self.stats_i = gaussian_stats(real_i)
-        self.stats_d = gaussian_stats(real_d)
-        g = torch.Generator().manual_seed(seed)
-        self.real_pr = real_i[torch.randperm(real_i.shape[0], generator=g)[:n_pr]]
+        ref = load_inception_reference(cache, n_pr, seed)
+        self.stats_i, self.real_pr = (ref["mu"], ref["sigma"]), ref["pr_feats"]
+        self.stats_d = gaussian_stats(torch.load(cache / "cifar10_train_dino.pt"))
 
     @torch.no_grad()
     def __call__(self, imgs_uint8: torch.Tensor, bs: int = 500) -> dict:

@@ -31,6 +31,13 @@ def main():
             f = extract(ext, x)
             torch.save(f, args.out / f"cifar10_{split}_{name}.pt")
             print(name, split, tuple(f.shape), f"mean|f|={f.abs().mean():.3f}")
+            if name == "inception" and split == "train":
+                import sys
+
+                sys.path.insert(0, str(Path(__file__).parent))
+                from eval_fm import make_inception_reference
+
+                torch.save(make_inception_reference(f), args.out / "cifar10_train_inception_ref.pt")
 
 
 if __name__ == "__main__":
