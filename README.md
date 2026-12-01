@@ -19,5 +19,16 @@ DINOv2 weights are fetched by `torch.hub` from `dl.fbaipublicfiles.com`. If that
 - `scripts/prepare_cifar10.py` — dataset download/conversion
 - `scripts/train_fm.py` — base FM training on CIFAR-10 (resumable, EMA milestones every 5k steps)
 - `scripts/benchmark.py` — timing of training / sampling / GRPO-like step / feature extractors
+- `scripts/train_toy_grpo.py`, `scripts/run_toy_matrix.py` — 2D toy GRPO runs and the full 3×3×3 matrix
+- `scripts/train_cifar_grpo.py` — CIFAR-10 Flow-GRPO training (writes `eval_fm.py`-compatible checkpoints)
+- `scripts/run_cifar_night.py` — chains CIFAR β=0/β>0 GRPO runs and evaluates them (GPU overnight)
+
+## GRPO fine-tuning
+
+`scripts/run_cifar_night.py` needs a CUDA box and the pretrained artifacts in the repo root:
+`checkpoints/fm_cifar/ema_0020000.pt`, `checkpoints/disc/base20k.pt`, and the `cache/` feature files.
+It refuses to start on CPU unless `--allow_cpu`; `--dry_run` prints the commands, `--resume` skips modes
+that already have `last.pt`. Results land in `--out_dir` (`runs/cifar_grpo_20k` by default), one subdir
+per β mode with `train.jsonl`, checkpoints, and `eval.jsonl`. Toy runs write `results.md` next to their metrics.
 
 Conventions: time $t=0$ is noise, $t=1$ is data; velocity nets are called as `net(t, x)`; images are in $[-1, 1]$.
