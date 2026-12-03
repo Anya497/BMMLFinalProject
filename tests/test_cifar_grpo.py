@@ -57,6 +57,19 @@ def test_run_cifar_night_requires_discriminator_only_for_drl():
     assert Path("disc.pt") in mod.required_artifacts(SimpleNamespace(reward="drl", **args))
 
 
+def test_run_cifar_night_dry_run_writes_nothing(tmp_path: Path):
+    out = tmp_path / "existing_run"
+    out.mkdir()
+    summary = out / "night_summary.json"
+    summary.write_text("sentinel")
+    cmd = [sys.executable, "scripts/run_cifar_night.py", "--reward", "mmd", "--dry_run",
+           "--modes", "beta0", "--out_dir", str(out)]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert summary.read_text() == "sentinel"
+    assert [p.name for p in out.iterdir()] == ["night_summary.json"]
+
+
 def test_cifar_run_artifacts_reward_rule():
     base, disc = Path("base.pt"), Path("disc.pt")
     assert disc in cifar_run_artifacts(base, disc, "drl")  # a bare string must work too
