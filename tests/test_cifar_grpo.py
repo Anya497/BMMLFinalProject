@@ -2,8 +2,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import torch
 
+from drlft.artifacts import cifar_run_artifacts
 from drlft.toy import ToyVelocityNet
 
 
@@ -53,3 +55,11 @@ def test_run_cifar_night_requires_discriminator_only_for_drl():
     assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="mmd", **args))
     assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="energy", **args))
     assert Path("disc.pt") in mod.required_artifacts(SimpleNamespace(reward="drl", **args))
+
+
+def test_cifar_run_artifacts_reward_rule():
+    base, disc = Path("base.pt"), Path("disc.pt")
+    assert disc in cifar_run_artifacts(base, disc, "drl")  # a bare string must work too
+    assert disc not in cifar_run_artifacts(base, disc, ("mmd", "energy"))
+    with pytest.raises(ValueError):
+        cifar_run_artifacts(base, None, "drl")

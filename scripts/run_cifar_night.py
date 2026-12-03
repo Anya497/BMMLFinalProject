@@ -28,6 +28,8 @@ import sys
 import time
 from pathlib import Path
 
+from drlft.artifacts import cifar_run_artifacts
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -36,10 +38,7 @@ def free_gb(path: Path) -> float:
 
 
 def required_artifacts(args) -> list[Path]:
-    files = [args.base, Path("cache/cifar10_train_dino.pt"), Path("cache/cifar10_train_inception_ref.pt")]
-    if args.reward == "drl":
-        files.append(args.disc)
-    return files
+    return cifar_run_artifacts(args.base, args.disc, (args.reward,))
 
 
 def preflight(args) -> None:

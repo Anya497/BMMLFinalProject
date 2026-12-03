@@ -35,6 +35,8 @@ import sys
 import time
 from pathlib import Path
 
+from drlft.artifacts import cifar_run_artifacts
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = Path("runs/cifar_grpo_mmd_energy_20k")
 
@@ -75,8 +77,8 @@ def memory_table(batches: tuple[int, ...] = (16, 32, 64, 128, 256), n_steps: int
 
 def format_memory_table(rows: list[dict]) -> str:
     lines = [
-        "batch | old path (9 graphs) | per-step beta=0 | per-step beta>0 | recommended GPU",
-        "-----:|-------------------:|---------------:|----------------:|---------------:",
+        "batch | old path (single backward) | per-step beta=0 | per-step beta>0 | recommended GPU",
+        "-----:|--------------------------:|---------------:|----------------:|---------------:",
     ]
     for r in rows:
         lines.append(f"{r['batch']:>5} | {r['old']:>17.1f} GB | {r['step_beta0']:>13.1f} GB | "
@@ -114,10 +116,7 @@ def build_child_cmd(args, reward: str) -> list[str]:
 
 
 def required_artifacts(args) -> list[Path]:
-    files = [args.base, Path("cache/cifar10_train_dino.pt"), Path("cache/cifar10_train_inception_ref.pt")]
-    if "drl" in args.rewards:  # not offered by this runner, but keep the rule in one place
-        files.append(args.disc)
-    return files
+    return cifar_run_artifacts(args.base, args.disc, args.rewards)
 
 
 def gpu_memory_gb() -> tuple[float, float] | None:
@@ -204,7 +203,8 @@ def main():
     ap.add_argument("--eval_steps_ode", type=int, default=100)
     ap.add_argument("--eval_steps_sde", type=int, default=10)
     ap.add_argument("--skip_eval", action="store_true")
-    ap.add_argument("--resume", action="store_true", help="skip rewards/modes that already have last.pt")
+    ap.add_argument("--resume", action="store_true",
+                    help="forward --resume to run_cifar_night.py (skip modes whose last.pt exists)")
     ap.add_argument("--force", action="store_true", help="start even if the memory estimate does not fit")
     ap.add_argument("--print_memory", action="store_true", help="print the estimate table and exit")
     ap.add_argument("--dry_run", action="store_true")
@@ -212,14 +212,17 @@ def main():
     args = ap.parse_args()
 
     if args.print_memory:
+        use_ref = any(m != "beta0" for m in args.modes)
         print(format_memory_table(memory_table(n_steps=args.n_steps)), flush=True)
         print(f"\nrequested batch={args.batch} -> ~"
-              f"{estimate_peak_gb(args.batch, per_step_backward=args.per_step_backward, use_ref=True, n_steps=args.n_steps):.1f} GB "
-              f"(per-step beta>0)", flush=True)
+              f"{estimate_peak_gb(args.batch, per_step_backward=args.per_step_backward, use_ref=use_ref, n_steps=args.n_steps):.1f} GB "
+              f"(per_step_backward={args.per_step_backward}, beta>0={use_ref})", flush=True)
         return
 
     out_root = ROOT / args.out_dir
-    if out_root.exists() and any(out_root.iterdir()) and not (args.resume or args.dry_run):
+    if out_root.is_file():
+        raise SystemExit(f"{out_root} is a file, not a directory")
+    if out_root.is_dir() and any(out_root.iterdir()) and not (args.resume or args.dry_run):
         raise SystemExit(f"{out_root} already exists and is not empty; use --resume or another --out_dir")
 
     facts = preflight(args)
