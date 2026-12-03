@@ -6,6 +6,10 @@ Example:
 
 Saves checkpoints as {"ema": state_dict, "model": state_dict, "step": int, "config": ...}
 compatible with scripts/eval_fm.py.
+
+--per_step_backward (default) accumulates gradients one PPO step at a time instead of keeping all
+SDE-step activation graphs until one backward; same update, much lower peak memory. Each logged row
+contains gpu_peak_alloc_gb/gpu_peak_reserved_gb on CUDA, i.e. the actual measured requirement.
 """
 
 from __future__ import annotations
@@ -60,6 +64,8 @@ def main():
     ap.add_argument("--mode", choices=["static", "iterative"], default="static")
     ap.add_argument("--anchor_refresh", type=int, default=200)
     ap.add_argument("--logp_normalize", choices=["sum", "mean"], default="sum")
+    # Equivalent math, but one activation graph at a time; keeps CIFAR batch 64 within a normal GPU.
+    ap.add_argument("--per_step_backward", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ema_decay", type=float, default=0.999)
     ap.add_argument("--save_every", type=int, default=100)
     ap.add_argument("--log_every", type=int, default=10)
@@ -94,7 +100,8 @@ def main():
 
     cfg = GRPOConfig(n_steps=args.n_steps, sigma_a=args.sigma_a, ppo_epochs=args.ppo_epochs,
                      clip_eps=args.clip_eps, lr=args.lr, weight_decay=args.weight_decay,
-                     beta=args.beta, logp_normalize=args.logp_normalize, device=device)
+                     beta=args.beta, logp_normalize=args.logp_normalize,
+                     per_step_backward=args.per_step_backward, device=device)
     trainer = GRPOTrainer(net, reward_fn=reward_fn, shape=(3, 32, 32), net_ref=net_ref, config=cfg)
 
     ema = make_ema(net)
@@ -108,6 +115,10 @@ def main():
             net_ref.eval().requires_grad_(False)
         if it % args.log_every == 0 or it == 1:
             row = {"iter": it, "seconds": time.time() - t0, **m}
+            if torch.cuda.is_available() and device.startswith("cuda"):
+                # Peak since process start: the authoritative answer to "how much GPU memory does this need".
+                row["gpu_peak_alloc_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 3)
+                row["gpu_peak_reserved_gb"] = round(torch.cuda.max_memory_reserved() / 1e9, 3)
             print(json.dumps(row), flush=True)
             with open(log_path, "a") as f:
                 f.write(json.dumps(row) + "\n")

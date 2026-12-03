@@ -1,7 +1,9 @@
 """Sequential overnight CIFAR-10 Flow-GRPO run (GRPO.md item 4).
 
-Runs DRL GRPO on the 20k base for beta=0, then beta>0 (static or iterative anchor),
-then evaluates each final checkpoint with the SDE-10/a=0.3 policy sampler and ODE-100.
+Runs one reward (DRL, MMD or Energy) on the 20k base for beta=0, then beta>0 (static or
+iterative anchor), then evaluates each final checkpoint with the SDE-10/a=0.3 policy
+sampler and ODE-100. ``scripts/run_cifar_mmd_energy.py`` fans this script out over both
+batch-dependent rewards with a GPU-memory preflight.
 
 Designed for a GPU box (Kaggle/Colab). On CPU it refuses to start unless --allow_cpu.
 
@@ -33,9 +35,15 @@ def free_gb(path: Path) -> float:
     return shutil.disk_usage(path).free / 1e9
 
 
+def required_artifacts(args) -> list[Path]:
+    files = [args.base, Path("cache/cifar10_train_dino.pt"), Path("cache/cifar10_train_inception_ref.pt")]
+    if args.reward == "drl":
+        files.append(args.disc)
+    return files
+
+
 def preflight(args) -> None:
-    required = [args.base, args.disc, Path("cache/cifar10_train_dino.pt"), Path("cache/cifar10_train_inception_ref.pt")]
-    missing = [str(p) for p in required if not (ROOT / p).exists()]
+    missing = [str(p) for p in required_artifacts(args) if not (ROOT / p).exists()]
     if missing:
         raise SystemExit("missing artifacts:\n  " + "\n  ".join(missing))
     if not args.dry_run and not args.allow_cpu:
@@ -93,6 +101,7 @@ def main():
     ap.add_argument("--beta", type=float, default=0.01, help="KL coefficient for beta_* modes")
     ap.add_argument("--anchor_refresh", type=int, default=200)
     ap.add_argument("--logp_normalize", choices=["sum", "mean"], default="sum")
+    ap.add_argument("--per_step_backward", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--save_every", type=int, default=200)
     ap.add_argument("--log_every", type=int, default=10)
     ap.add_argument("--eval_n", type=int, default=10000)
@@ -125,6 +134,7 @@ def main():
                 "--ppo_epochs", str(args.ppo_epochs), "--lr", str(args.lr),
                 "--beta", str(args.beta if mode != "beta0" else 0.0),
                 "--logp_normalize", args.logp_normalize,
+                "--per_step_backward" if args.per_step_backward else "--no-per_step_backward",
                 "--save_every", str(args.save_every), "--log_every", str(args.log_every),
                 "--out_dir", str(run_dir),
             ]
