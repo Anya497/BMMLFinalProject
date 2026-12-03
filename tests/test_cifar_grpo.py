@@ -32,3 +32,24 @@ def test_cifar_grpo_argparse_smoke():
     assert r.returncode == 0
     assert "--beta" in r.stdout
     assert "--reward" in r.stdout
+    assert "--per_step_backward" in r.stdout
+    assert "--no-per_step_backward" in r.stdout
+
+
+def _load_script(name: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, Path("scripts") / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_run_cifar_night_requires_discriminator_only_for_drl():
+    from types import SimpleNamespace
+
+    mod = _load_script("run_cifar_night")
+    args = dict(base=Path("base.pt"), disc=Path("disc.pt"))
+    assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="mmd", **args))
+    assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="energy", **args))
+    assert Path("disc.pt") in mod.required_artifacts(SimpleNamespace(reward="drl", **args))
