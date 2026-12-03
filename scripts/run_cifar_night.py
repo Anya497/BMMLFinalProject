@@ -119,7 +119,8 @@ def main():
 
     for mode in args.modes:
         run_dir = out_root / mode
-        run_dir.mkdir(parents=True, exist_ok=True)
+        if not args.dry_run:  # a dry run must not create output directories
+            run_dir.mkdir(parents=True, exist_ok=True)
         last_ckpt = run_dir / "last.pt"
         if args.resume and last_ckpt.exists():
             print(f"[{mode}] skip training (resume, {last_ckpt} exists)", flush=True)
@@ -169,10 +170,12 @@ def main():
             rc = run(cmd, run_dir / "eval.log")
             summary.append({"mode": mode, "sampler": sampler, "eval_rc": rc, "eval_seconds": time.time() - st})
 
-    (out_root / "night_summary.json").write_text(json.dumps({"args": vars(args) | {"base": str(args.base), "disc": str(args.disc),
-                                                                                "out_dir": str(args.out_dir)},
-                                                             "runs": summary, "seconds": time.time() - t_all}, indent=2, default=str))
-    print(f"done in {time.time()-t_all:.1f}s -> {out_root}", flush=True)
+    if not args.dry_run:
+        payload = {"args": vars(args) | {"base": str(args.base), "disc": str(args.disc),
+                                         "out_dir": str(args.out_dir)},
+                   "runs": summary, "seconds": time.time() - t_all}
+        (out_root / "night_summary.json").write_text(json.dumps(payload, indent=2, default=str))
+        print(f"done in {time.time()-t_all:.1f}s -> {out_root}", flush=True)
 
 
 if __name__ == "__main__":
