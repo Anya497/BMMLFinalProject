@@ -31,6 +31,19 @@ It refuses to start on CPU unless `--allow_cpu`; `--dry_run` prints the commands
 that already have `last.pt`. Results land in `--out_dir` (`runs/cifar_grpo_20k` by default), one subdir
 per β mode with `train.jsonl`, checkpoints, and `eval.jsonl`. Toy runs write `results.md` next to their metrics.
 
+Batch-dependent MMD and Energy rewards use a larger batch than the DRL run:
+
+```bash
+uv run python scripts/run_cifar_mmd_energy.py --print_memory --batch 64  # estimate table, no run
+uv run python scripts/run_cifar_mmd_energy.py --batch 64                 # mmd+energy, beta0+beta_static
+```
+
+It writes `runs/cifar_grpo_mmd_energy_20k/<reward>/<mode>/` and never touches the DRL runs. The default
+`--per_step_backward` keeps one UNet activation graph alive instead of one per SDE step; the update is
+unchanged, but a batch of 64 fits on a normal GPU. `--print_memory` shows the current estimate per batch
+and beta mode, while the actual peak is `gpu_peak_reserved_gb` in the first rows of each `train.jsonl`.
+`--dry_run`, `--resume`, and `--skip_eval` behave like the DRL runner.
+
 Conventions: time $t=0$ is noise, $t=1$ is data; velocity nets are called as `net(t, x)`; images are in $[-1, 1]$.
 
 ## Presentation artifacts
