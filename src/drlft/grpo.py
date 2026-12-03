@@ -3,6 +3,10 @@
 Conventions follow the rest of the package: t=0 noise, t=1 data, net(t, x) predicts v = x1 - x0.
 The policy is the marginal-preserving SDE from `drlft.sde`; GRPO optimizes it with group advantages
 computed over the rollout batch (group=batch for unconditional models).
+
+Gradients are accumulated one PPO step at a time by default (`GRPOConfig.per_step_backward`). That is
+mathematically the same update as summing the step losses before one backward pass, but it keeps only
+one UNet activation graph alive, which is required to train CIFAR at a useful batch size on one GPU.
 """
 
 from __future__ import annotations
@@ -40,6 +44,14 @@ class GRPOConfig:
 
     # KL regularizer (GRPO.md #2 / project3 doc §0,2)
     beta: float = 0.0  # KL coefficient; 0 disables KL and net_ref forward
+
+    # Backward each PPO step term as soon as it is built and accumulate gradients, instead of summing
+    # all step losses and calling backward once at the end. The gradient of the mean loss is the mean
+    # of the per-step gradients, so the update is mathematically identical (up to fp rounding); the
+    # difference is peak memory: only one UNet activation graph is alive at a time instead of one per
+    # trained SDE step (9 for the CIFAR default n_steps=10). This is what makes CIFAR batch 64 fit on
+    # a 15-24 GB GPU. Keep the single-backward path available for exact reproduction of old runs.
+    per_step_backward: bool = True
 
     device: str = "cuda"
 
@@ -149,11 +161,14 @@ class GRPOTrainer:
         metrics_acc: dict[str, list[float]] = {}
         for _ in range(self.cfg.ppo_epochs):
             step_ids = select_train_steps(eligible, self.cfg.train_steps, generator=generator)
-            loss_sum = torch.zeros((), device=self.device)
+            n_terms = max(len(step_ids), 1)
+            loss_acc = torch.zeros((), device=self.device)
             kl_sum = torch.zeros((), device=self.device)
             clip_frac_sum = 0.0
             ratio_abs_sum = 0.0
-            n_terms = 0
+            # In per-step mode gradients accumulate in .grad across the loop; otherwise the graph is
+            # kept until a single backward after the loop. Either way zero_grad happens once per epoch.
+            self.opt.zero_grad(set_to_none=True)
             for k in step_ids:
                 t = traj.ts[k]
                 dt = traj.ts[k + 1] - traj.ts[k]
@@ -172,13 +187,17 @@ class GRPOTrainer:
                     kl = kl_penalty(v_theta, v_ref, traj.xs[k], t, dt, sigma).mean()
                     loss = loss + self.cfg.beta * kl
                     kl_sum = kl_sum + kl.detach()
-                loss_sum = loss_sum + loss
+                if self.cfg.per_step_backward:
+                    (loss / n_terms).backward()
+                    loss_acc = loss_acc + loss.detach()
+                else:
+                    loss_acc = loss_acc + loss
                 clip_frac_sum += ((ratio - clipped).abs() > 1e-8).float().mean().item()
                 ratio_abs_sum += (log_ratio.detach().abs().mean().item())
-                n_terms += 1
-            loss_mean = loss_sum / max(n_terms, 1)
-            self.opt.zero_grad(set_to_none=True)
-            loss_mean.backward()
+            loss_mean = loss_acc / n_terms
+            if not self.cfg.per_step_backward:
+                self.opt.zero_grad(set_to_none=True)
+                loss_mean.backward()
             if self.cfg.max_grad_norm is not None:
                 torch.nn.utils.clip_grad_norm_(self.net.parameters(), self.cfg.max_grad_norm)
             self.opt.step()
