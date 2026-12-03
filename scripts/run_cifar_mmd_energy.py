@@ -163,7 +163,7 @@ def preflight(args) -> dict:
     if est * 1.1 > free_gb:
         msg = (f"estimate ~{est:.1f} GB (x1.1 = {est * 1.1:.1f} GB) exceeds {free_gb:.1f} GB free; "
                f"lower --batch or free the GPU")
-        if args.force:
+        if args.force or args.dry_run:
             print("warning: " + msg, flush=True)
         else:
             raise SystemExit(msg + " (override with --force)")

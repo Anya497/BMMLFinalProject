@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -17,11 +19,12 @@ def load_runner():
 def make_args(**overrides):
     values = dict(
         base=Path("checkpoints/fm_cifar/ema_0020000.pt"), disc=Path("checkpoints/disc/base20k.pt"),
-        out_dir=Path("runs/cifar_grpo_mmd_energy_20k"), modes=["beta0", "beta_static"],
+        out_dir=Path("runs/cifar_grpo_mmd_energy_20k"), rewards=["mmd", "energy"],
+        modes=["beta0", "beta_static"],
         iters=1000, batch=64, n_steps=10, sigma_a=0.3, ppo_epochs=4, lr=1e-6, beta=0.01,
         anchor_refresh=200, logp_normalize="sum", per_step_backward=True, save_every=200,
         log_every=10, eval_n=10000, eval_steps_ode=100, eval_steps_sde=10,
-        skip_eval=False, resume=False, allow_cpu=False,
+        skip_eval=False, resume=False, allow_cpu=False, dry_run=False, force=False, print_memory=False,
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -60,6 +63,26 @@ def test_child_commands_use_distinct_directories_and_forward_flag():
     assert mod.reward_out_dir(args.out_dir, "mmd") != mod.reward_out_dir(args.out_dir, "energy")
     assert "--per_step_backward" in mmd
     assert "--no-per-step_backward" in mod.build_child_cmd(make_args(per_step_backward=False), "mmd")
+
+
+def isolate_memory_check(monkeypatch, mod):
+    monkeypatch.setattr(mod, "required_artifacts", lambda args: [])
+    monkeypatch.setattr(mod, "gpu_memory_gb", lambda: (0.5, 8.0))
+    monkeypatch.setattr(mod.shutil, "disk_usage", lambda path: SimpleNamespace(free=100e9))
+
+
+def test_dry_run_warns_but_does_not_abort_on_low_gpu_memory(monkeypatch):
+    mod = load_runner()
+    isolate_memory_check(monkeypatch, mod)
+    facts = mod.preflight(make_args(dry_run=True))
+    assert facts["gpu_free_gb"] == 0.5
+
+
+def test_real_run_aborts_on_low_gpu_memory(monkeypatch):
+    mod = load_runner()
+    isolate_memory_check(monkeypatch, mod)
+    with pytest.raises(SystemExit, match="exceeds"):
+        mod.preflight(make_args(dry_run=False))
 
 
 def test_print_memory_works_without_cuda():
