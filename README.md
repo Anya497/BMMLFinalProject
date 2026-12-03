@@ -32,3 +32,12 @@ that already have `last.pt`. Results land in `--out_dir` (`runs/cifar_grpo_20k` 
 per β mode with `train.jsonl`, checkpoints, and `eval.jsonl`. Toy runs write `results.md` next to their metrics.
 
 Conventions: time $t=0$ is noise, $t=1$ is data; velocity nets are called as `net(t, x)`; images are in $[-1, 1]$.
+
+## Presentation artifacts
+
+`uv run python scripts/make_presentation.py` reads the saved toy/CIFAR logs (read-only) and writes
+`runs/presentation/README.md` plus seven PNG figures under `runs/presentation/figures/`. The report
+contains W₂/MMD² before→after tables for all 27 toy runs, CIFAR reward/KL dynamics, before/after
+FID/FD-DINO/P/R bars, a sampler comparison, and the explicit `n=5000` (base) vs `n=10000`
+(fine-tuned) caveat. Generated artifacts stay under the symlinked `runs/` data directory and are not
+committed.
