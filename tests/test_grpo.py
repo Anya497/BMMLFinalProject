@@ -2,6 +2,7 @@
 
 import copy
 
+import pytest
 import torch
 
 from drlft.grpo import GRPOConfig, GRPOTrainer, compute_advantages, eligible_step_indices, normalize_logp
@@ -49,6 +50,29 @@ def test_logp_ratio_one_before_update():
         mean, std, _ = sde_step_mean_std(net, traj.xs[k], traj.ts[k], traj.ts[k + 1] - traj.ts[k], sigma_fn)
         lp = gaussian_logprob(traj.xs[k + 1], mean, std)
         assert torch.allclose(lp, traj.logp[k], atol=1e-4)
+
+
+def test_per_step_backward_matches_single_backward():
+    """The memory-saving per-step path must produce the same update as one backward over the sum."""
+    torch.manual_seed(0)
+    init = tiny_net()
+
+    def run(per_step: bool):
+        net = copy.deepcopy(init)
+        ref = copy.deepcopy(init)
+        cfg = GRPOConfig(n_steps=4, ppo_epochs=2, lr=1e-4, device="cpu", beta=0.1,
+                         per_step_backward=per_step)
+        tr = GRPOTrainer(net, reward_fn=lambda x: x[:, 0], shape=(2,), net_ref=ref, config=cfg)
+        torch.manual_seed(123)  # identical rollout and dropout-free forwards
+        metrics = tr.train_step(batch_size=32)
+        return net, metrics
+
+    net_step, m_step = run(per_step=True)
+    net_single, m_single = run(per_step=False)
+    for (k, a), b in zip(net_step.state_dict().items(), net_single.state_dict().values()):
+        assert torch.allclose(a, b, atol=1e-6), f"parameter {k} diverged"
+    assert m_step["loss"] == pytest.approx(m_single["loss"], abs=1e-5)
+    assert m_step["kl"] == pytest.approx(m_single["kl"], abs=1e-6)
 
 
 def test_grpo_step_runs_and_updates():
