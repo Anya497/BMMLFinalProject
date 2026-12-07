@@ -23,6 +23,7 @@ DINOv2 weights are fetched by `torch.hub` from `dl.fbaipublicfiles.com`. If that
 - `scripts/train_cifar_grpo.py` — CIFAR-10 Flow-GRPO training (writes `eval_fm.py`-compatible checkpoints)
 - `scripts/run_cifar_grpo.py` — chains CIFAR β=0/β>0 GRPO runs for one reward and evaluates them (GPU overnight)
 - `scripts/launch_cifar_rerun.sh` — full CIFAR grid on `ema_0200000.pt`: 3 rewards × 3 β modes
+- `GRPO_RUN_PARAMS.md` — frozen manifest of every model, reward, hyperparameter and eval setting for that re-run
 
 ## GRPO fine-tuning
 

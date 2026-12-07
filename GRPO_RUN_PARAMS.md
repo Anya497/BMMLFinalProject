@@ -1,0 +1,259 @@
+# CIFAR-10 Flow-GRPO run parameters (T7 re-run, `ema_0200000`)
+
+Frozen snapshot of **every** parameter used by the T7 CIFAR-10 GRPO re-run:
+3 rewards × 3 β modes on the 200k-step base. Written 2026-12-07 from code commit
+`641495c`. The launch entry point is:
+
+```bash
+bash scripts/launch_cifar_rerun.sh
+```
+
+The authoritative source is always the code (`scripts/launch_cifar_rerun.sh`,
+`scripts/run_cifar_grpo.py`, `scripts/train_cifar_grpo.py`, `src/drlft/`). This file is the
+point-in-time manifest for the experiment; each run also writes the resolved `args` to
+`night_summary.json` and the resolved `config` into every checkpoint.
+
+---
+
+## 1. Models and artifacts
+
+| Role | Path / object | Details |
+|---|---|---|
+| Base policy | `checkpoints/fm_cifar/ema_0200000.pt` | EMA weights, step 200000. Loaded as the trainable policy `net`. |
+| Velocity net | `torchcfm` CIFAR UNet (`torchcfm.models.unet.unet.UNetModelWrapper`) | ~35.7M params. `dim=(3,32,32)`, `num_res_blocks=2`, `num_channels=128`, `channel_mult=[1,2,2,2]`, `num_heads=4`, `num_head_channels=64`, `attention_resolutions="16"`, `dropout=0.1`. Called as `net(t, x)`, `t=0` noise → `t=1` data. |
+| KL anchor `net_ref` | frozen `deepcopy(net)` | Created only when `beta > 0`; `eval()`, `requires_grad_(False)`. |
+| Reward features `φ` | DINOv2-S/14 (`torch.hub facebookresearch/dinov2`, `dinov2_vits14`) | CLS token, 384-d. Input resized to 224×224 (bicubic), ImageNet mean/std. Frozen and `eval()`; only used under `no_grad`. |
+| FID / P-R features | Inception-v3 (`torch_fidelity` `inception-v3-compat`, pool3) | 2048-d, frozen, `eval()`. Used only by evaluation. |
+| DRL discriminator | `checkpoints/disc/base200k.pt` | MLP logit on 384-d DINO features: `(Linear→SiLU→Dropout)^(depth-1) → Linear(…,1)`, `hidden=512`, `depth=3`, `dropout=0.1`. Input standardized by stored `mu`/`sd`. Optional warm start in online mode; required for static mode. |
+| Train DINO cache | `cache/cifar10_train_dino.pt` | 50000×384 real train features. Reference set for MMD/Energy; positives for DRL. |
+| Inception reference | `cache/cifar10_train_inception_ref.pt` | FID mean/σ of train set + fixed 10000-feature P/R subset (`seed=0`). |
+| Inception fallback | `cache/cifar10_train_inception.pt` | Used only if the compact reference is absent. |
+| Discriminator negatives cache | `checkpoints/disc/base200k_neg_dino.pt` | 50000 DINO features of base-model SDE samples, reused across warm-start runs. |
+| Dataset | CIFAR-10, 50000 train images | Model space `[-1, 1]`; extractors receive `to_uint8(x)` (`round((x.clamp(-1,1)+1)*127.5)`). |
+
+---
+
+## 2. Run grid and output layout
+
+| Reward | Meaning | β modes |
+|---|---|---|
+| `drl` | online discriminator, non-saturating `log D` | `beta0`, `beta_static`, `beta_iterative` |
+| `mmd` | RBF multi-kernel MMD vs real DINO features | `beta0`, `beta_static`, `beta_iterative` |
+| `energy` | Energy distance / MMD with kernel `k(z,z')=-‖z−z'‖` (shown as **MMD+MSE**) | `beta0`, `beta_static`, `beta_iterative` |
+
+Output root: `runs/cifar_grpo_200k_rerun/<reward>/<mode>/`
+- `train.jsonl` — per-logged-iteration metrics (GRPO + `gpu_peak_*`; DRL adds `disc_loss`, `disc_acc`).
+- `ema_XXXXXXX.pt`, `last.pt` — policy checkpoints (`{"ema","model","step","config"}`), compatible with `scripts/eval_fm.py`.
+- `disc_last.pt` — online-DRL discriminator (`{"state","config"}`), DRL runs only.
+- `train.log`, `eval.log`, `eval.jsonl`.
+- `runs/cifar_grpo_200k_rerun/<reward>/night_summary.json` — resolved `args` + per-run timings/return codes.
+
+Old results (`runs/cifar_grpo_20k/`, `runs/cifar_grpo_mmd_energy_20k/`) are never touched.
+
+---
+
+## 3. Shared GRPO / optimization parameters (all 9 runs)
+
+| Parameter | Value | Source |
+|---|---|---|
+| `iters` | 1000 | runner default / launcher |
+| `batch` | 64 | runner default / launcher |
+| `n_steps` (SDE rollout) | 10 | `GRPOConfig` / runner |
+| `sigma_a` | 0.3 | `GRPOConfig` / runner |
+| `sigma_t` | `a·sqrt((1−t)/t)`, evaluated at `max(t, t_min)` with `t_min=0.1` | `FlowGRPOSigma` |
+| Time grid | `linspace(0, 1, 11)` (11 points, 10 steps) | `time_grid` |
+| `ode_last_step` | `True` (last step into `t=1` is deterministic, logp excluded) | `GRPOConfig` |
+| `amp_policy` | `False` (fp32/TF32 forward for log-prob stability) | `GRPOConfig` |
+| `ppo_epochs` | 4 | `GRPOConfig` / runner |
+| `clip_eps` | 0.2 | `GRPOConfig` / train |
+| `lr` (policy) | `1e-6` | runner |
+| `weight_decay` (policy) | 0.0 | runner |
+| `max_grad_norm` (policy) | 1.0 | `GRPOConfig` |
+| `adv_eps` | `1e-8` | `GRPOConfig` |
+| `logp_normalize` | `sum` (sum over all 3072 pixel dims) | runner |
+| `train_steps` | `None` → all eligible steps (`0..8` with `ode_last_step=True`) | `GRPOConfig` |
+| `per_step_backward` | `True` (one activation graph alive; same update, lower peak memory) | runner |
+| `ema_decay` | 0.999 | train |
+| `save_every` | 200 | runner |
+| `log_every` | 10 (iteration 1 always logged) | runner |
+| `seed` | 0 | train |
+| `device` | `cuda` | train |
+| TF32 / cuDNN | `allow_tf32=True`, `cudnn.benchmark=True` on CUDA | train |
+| Autocast dtype | bf16 on compute capability ≥ 8, else fp16 | `amp_dtype` |
+
+The rollout is the marginal-preserving Flow-GRPO SDE:
+`score=(t·v−x)/(1−t)`, `drift=v+½σ²·score`, `X_{k+1}~N(X_k+drift·dt, σ²dt)`.
+Advantages are group-normalized over the rollout batch (group = batch for unconditional CIFAR).
+
+---
+
+## 4. β / KL modes
+
+| Mode | `--beta` | `--mode` | Anchor |
+|---|---|---|---|
+| `beta0` | 0.0 | static (unused, no anchor) | none |
+| `beta_static` | 0.01 | `static` | frozen copy of the 200k base, never updated |
+| `beta_iterative` | 0.01 | `iterative` | refreshed to the current policy every `anchor_refresh=200` iterations |
+
+KL is the per-step Gaussian KL penalty against `net_ref` on the SDE transition, added as `beta·KL`
+to the PPO loss.
+
+---
+
+## 5. Reward settings
+
+### 5.1 DRL (online, non-saturating)
+
+| Parameter | Value |
+|---|---|
+| `drl_mode` | `online` |
+| `drl_kind` | `nonsat` → `r = log D = −softplus(−s)` |
+| `drl_clip` | `None` (no logit clamp) |
+| Warm start | `checkpoints/disc/base200k.pt` (`--disc`) |
+| Discriminator update | once per GRPO iteration (inside rollout collection), `disc_steps` optimizer steps |
+| `disc_lr` | `1e-4` (AdamW) |
+| `disc_steps` | 1 |
+| `disc_bs` | 256 |
+| `disc_replay` | 4 rollout batches (up to 4×64 = 256 older fakes) |
+| `disc_wd` | `1e-4` |
+| `disc_hidden` / `disc_depth` / `disc_dropout` | 512 / 3 / 0.1 |
+| Discriminator grad clip | 1.0 |
+| Positives | random 256 cached real train DINO features |
+| Negatives | 256 from pool `{current rollout (64)} ∪ {replay (≤256)}` |
+
+Ordering: the rollout is scored with the **pre-update** discriminator, then the discriminator takes a
+BCE step on that same batch; the next rollout sees the update (one-step lag / simultaneous GAN).
+DINOv2 stays frozen; only the small MLP updates. `disc_loss`/`disc_acc` are logged.
+
+### 5.2 MMD (RBF multi-kernel)
+
+| Parameter | Value |
+|---|---|
+| `n_ref` | 5000 (random reference subsample per call) |
+| `bandwidth` | `None` → median pairwise distance on a 4000-sample subsample of the 50k reference |
+| `scales` | `(0.5, 1.0, 2.0)` |
+| `seed` | 0 |
+| Kernel | `k(z,z') = mean_s exp(−‖z−z'‖² / (2(s·h)²))` |
+| Reward | attraction to reference − within-batch repulsion |
+
+### 5.3 Energy (MMD+MSE)
+
+| Parameter | Value |
+|---|---|
+| `n_ref` | 5000 (random reference subsample per call) |
+| `seed` | 0 |
+| Kernel / reward | `k(z,z') = −‖z−z'‖`; `r_i = mean_{j≠i}‖z_i−z_j‖ − mean_j‖z_i−y_j‖` |
+
+Both MMD and Energy are batch rewards on DINO features and use the same 5000-sample reference draw.
+
+---
+
+## 6. Offline discriminator warm start (`scripts/train_discriminator.py`)
+
+Run only if `checkpoints/disc/base200k.pt` is missing (the launcher does it automatically).
+
+| Parameter | Value |
+|---|---|
+| `--ckpt` | `checkpoints/fm_cifar/ema_0200000.pt` |
+| `--name` / `--out` | `base200k` / `checkpoints/disc/base200k.pt` |
+| `--n_neg` | 50000 SDE samples of the base policy |
+| Negatives sampler | `sde_steps=10`, `sde_a=0.3`, `amp=True`, batch 500 |
+| `--epochs` | 50 (best validation BCE restored) |
+| `--hidden` / `--depth` / `--dropout` | 512 / 3 / 0.1 |
+| `--seed` | 12345 (negative generation) |
+| Inner training (`train_discriminator`) | balanced classes, `val_frac=0.1`, `bs=512`, `lr=1e-3`, `wd=1e-4`, `seed=0` |
+| Feature normalization | `mu`/`sd` from the balanced training split |
+
+---
+
+## 7. Evaluation protocol
+
+Run by `run_cifar_grpo.py` after training each mode, on `last.pt`:
+
+| Parameter | Value |
+|---|---|
+| Checkpoint | `<mode>/last.pt` |
+| `n` | 10000 generated images |
+| SDE sampler | `--sampler sde --steps 10 --sde_a 0.3` (the GRPO policy sampler) |
+| ODE sampler | `--sampler ode --steps 100 --sde_a 0.3` (Euler; `sde_a` unused) |
+| `seed` | 0 |
+| Sampling batch | 500 |
+| Metrics | FID (Inception vs train 50k), FD-DINO (DINOv2-S vs train 50k), Precision/Recall (k=3, vs 10000 fixed train features, seed 0) |
+| Output | appended to `<mode>/eval.jsonl` |
+
+Fair comparison requires the same `n`, `seed`, samplers, checkpoint protocol and reference features
+across base and fine-tuned models.
+
+---
+
+## 8. Launch interface and overrides
+
+```bash
+bash scripts/launch_cifar_rerun.sh
+DRY_RUN=1 bash scripts/launch_cifar_rerun.sh    # print commands, write nothing
+RESUME=1 bash scripts/launch_cifar_rerun.sh     # skip modes whose last.pt exists
+```
+
+| Env var | Default |
+|---|---|
+| `BASE` | `checkpoints/fm_cifar/ema_0200000.pt` |
+| `OUT` | `runs/cifar_grpo_200k_rerun` |
+| `DISC` | `checkpoints/disc/base200k.pt` |
+| `MODES` | `beta0 beta_static beta_iterative` |
+| `REWARDS` | `drl mmd energy` |
+| `BATCH` | 64 |
+| `ITERS` | 1000 |
+| `EVAL_N` | 10000 |
+| `DRL_CLIP` | empty (`None`) |
+| `DRY_RUN` / `RESUME` / `SKIP_DISC` / `SKIP_EVAL` / `FORCE` | 0 |
+| `PYTHON_CMD` | `uv run python` |
+
+---
+
+## 9. Exact resolved commands
+
+Launcher-level commands (as printed by `DRY_RUN=1`):
+
+```bash
+uv run python scripts/run_cifar_grpo.py \
+  --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/drl \
+  --reward drl --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
+  --drl_mode online --drl_kind nonsat --disc checkpoints/disc/base200k.pt
+
+uv run python scripts/run_cifar_grpo.py \
+  --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/mmd \
+  --reward mmd --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000
+
+uv run python scripts/run_cifar_grpo.py \
+  --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/energy \
+  --reward energy --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000
+```
+
+Fully expanded training command for the representative DRL / `beta_static` run:
+
+```bash
+python scripts/train_cifar_grpo.py \
+  --base checkpoints/fm_cifar/ema_0200000.pt --reward drl \
+  --iters 1000 --batch 64 --n_steps 10 --sigma_a 0.3 --ppo_epochs 4 --lr 1e-6 \
+  --beta 0.01 --logp_normalize sum --per_step_backward --save_every 200 --log_every 10 \
+  --out_dir runs/cifar_grpo_200k_rerun/drl/beta_static \
+  --disc_path checkpoints/disc/base200k.pt --drl_mode online --drl_kind nonsat \
+  --disc_lr 1e-4 --disc_steps 1 --disc_bs 256 --disc_replay 4 --disc_wd 1e-4 \
+  --disc_hidden 512 --disc_depth 3 --disc_dropout 0.1 \
+  --mode static --anchor_refresh 200
+```
+
+Differences from that command:
+- `beta0`: `--beta 0.0`, no `--mode`/`--anchor_refresh`.
+- `beta_iterative`: `--beta 0.01 --mode iterative --anchor_refresh 200`.
+- `mmd`/`energy`: drop `--disc_path`, `--drl_mode`, `--drl_kind`, `--drl_*` and `--disc_*`.
+- `--disc_path` is added only because `--disc` was provided; online DRL can start from scratch.
+
+Evaluation command per mode:
+
+```bash
+python scripts/eval_fm.py --ckpt <mode>/last.pt --n 10000 --steps 10 \
+  --sampler sde --sde_a 0.3 --out <mode>/eval.jsonl
+python scripts/eval_fm.py --ckpt <mode>/last.pt --n 10000 --steps 100 \
+  --sampler ode --sde_a 0.3 --out <mode>/eval.jsonl
+```
