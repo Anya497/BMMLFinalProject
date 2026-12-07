@@ -93,6 +93,21 @@ def test_run_cifar_grpo_dry_run_writes_nothing(tmp_path: Path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert summary.read_text() == "sentinel"
     assert [p.name for p in out.iterdir()] == ["night_summary.json"]
+    # Evaluation uses the SDE policy sampler plus the adaptive Dormand-Prince ODE by default.
+    assert "--sampler sde" in r.stdout
+    assert "--sampler dopri5" in r.stdout
+    assert "--sampler ode" not in r.stdout
+
+
+def test_run_cifar_grpo_eval_sampler_ode_flag(tmp_path: Path):
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "mmd", "--dry_run",
+           "--modes", "beta0", "--eval_sampler_ode", "ode",
+           "--eval_steps_ode", "50", "--out_dir", str(tmp_path / "out")]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--sampler ode" in r.stdout
+    assert "--steps 50" in r.stdout
+    assert "--sampler dopri5" not in r.stdout
 
 
 def test_cifar_run_artifacts_reward_rule():

@@ -1,8 +1,10 @@
 """Sequential CIFAR-10 Flow-GRPO run (GRPO.md item 4).
 
 Runs one reward (DRL, MMD or Energy) on the chosen base for beta=0, then beta>0 (static or
-iterative anchor), then evaluates each final checkpoint with the SDE-10/a=0.3 policy
-sampler and ODE-100. For several rewards, run this script once per reward (with different
+iterative anchor), then evaluates each final checkpoint once with the SDE-10/a=0.3 policy
+sampler and once with the deterministic ODE sampler (Dormand-Prince by default, ``--eval_sampler_ode``
+switches back to Euler). Evaluation runs only on the final ``last.pt`` of each mode, not every N
+steps. For several rewards, run this script once per reward (with different
 --reward and --out_dir) so runs do not overwrite each other; the top-level
 ``scripts/launch_cifar_rerun.sh`` does exactly that for the full experiment grid.
 
@@ -128,7 +130,10 @@ def main():
     ap.add_argument("--save_every", type=int, default=200)
     ap.add_argument("--log_every", type=int, default=10)
     ap.add_argument("--eval_n", type=int, default=10000)
-    ap.add_argument("--eval_steps_ode", type=int, default=100)
+    ap.add_argument("--eval_sampler_ode", choices=["dopri5", "ode"], default="dopri5",
+                    help="deterministic ODE sampler for evaluation: adaptive dopri5 (default) or fixed-step Euler")
+    ap.add_argument("--eval_steps_ode", type=int, default=100,
+                    help="Euler steps; ignored by dopri5, whose NFE is adaptive")
     ap.add_argument("--eval_steps_sde", type=int, default=10)
     ap.add_argument("--skip_eval", action="store_true")
     ap.add_argument("--resume", action="store_true", help="skip modes whose last.pt already exists")
@@ -194,7 +199,8 @@ def main():
             print(f"[{mode}] no {last_ckpt}; skip eval", flush=True)
             continue
         eval_out = run_dir / "eval.jsonl"
-        for sampler, steps in (("sde", args.eval_steps_sde), ("ode", args.eval_steps_ode)):
+        for sampler, steps in (("sde", args.eval_steps_sde),
+                               (args.eval_sampler_ode, args.eval_steps_ode)):
             cmd = [
                 sys.executable, str(ROOT / "scripts/eval_fm.py"),
                 "--ckpt", str(last_ckpt), "--n", str(args.eval_n), "--steps", str(steps),

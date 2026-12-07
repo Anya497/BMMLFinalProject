@@ -17,8 +17,8 @@
 #   MODES="beta0 beta_static" bash scripts/launch_cifar_rerun.sh
 #   OUT=runs/other bash scripts/launch_cifar_rerun.sh
 #
-# Env overrides: BASE, OUT, DISC, MODES, REWARDS, BATCH, ITERS, EVAL_N, DRL_CLIP, DRY_RUN,
-#                RESUME, SKIP_DISC, SKIP_EVAL, FORCE, PYTHON_CMD.
+# Env overrides: BASE, OUT, DISC, MODES, REWARDS, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE, DRL_CLIP,
+#                DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE, PYTHON_CMD.
 
 set -euo pipefail
 
@@ -33,6 +33,7 @@ REWARDS="${REWARDS:-drl mmd energy}"
 BATCH="${BATCH:-64}"
 ITERS="${ITERS:-1000}"
 EVAL_N="${EVAL_N:-10000}"
+EVAL_SAMPLER_ODE="${EVAL_SAMPLER_ODE:-dopri5}"
 DRL_CLIP="${DRL_CLIP:-}"
 DRY_RUN="${DRY_RUN:-0}"
 RESUME="${RESUME:-0}"
@@ -62,6 +63,7 @@ echo "modes:    $MODES"
 echo "batch:    $BATCH"
 echo "iters:    $ITERS"
 echo "eval_n:   $EVAL_N"
+echo "eval_ode: $EVAL_SAMPLER_ODE"
 echo "resume:   $RESUME"
 echo "dry_run:  $DRY_RUN"
 echo
@@ -105,7 +107,8 @@ for reward in $REWARDS; do
   cmd=("${PY[@]}" scripts/run_cifar_grpo.py
        --base "$BASE" --out_dir "$OUT/$reward"
        --reward "$reward" --modes $MODES
-       --batch "$BATCH" --iters "$ITERS" --eval_n "$EVAL_N")
+       --batch "$BATCH" --iters "$ITERS" --eval_n "$EVAL_N"
+       --eval_sampler_ode "$EVAL_SAMPLER_ODE")
   if [[ "$reward" == "drl" ]]; then
     cmd+=(--drl_mode online --drl_kind nonsat)
     if [[ -n "$DRL_CLIP" ]]; then

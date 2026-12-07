@@ -2,7 +2,8 @@
 
 Frozen snapshot of **every** parameter used by the T7 CIFAR-10 GRPO re-run:
 3 rewards × 3 β modes on the 200k-step base. Written 2026-12-07 from code commit
-`641495c`. The launch entry point is:
+`641495c`; the evaluation sampler was later switched to Dormand-Prince (T9). The launch entry
+point is:
 
 ```bash
 bash scripts/launch_cifar_rerun.sh
@@ -213,14 +214,21 @@ Run by `run_cifar_grpo.py` after training each mode, on `last.pt`:
 | Checkpoint | `<mode>/last.pt` |
 | `n` | 10000 generated images |
 | SDE sampler | `--sampler sde --steps 10 --sde_a 0.3` (the GRPO policy sampler) |
-| ODE sampler | `--sampler ode --steps 100 --sde_a 0.3` (Euler; `sde_a` unused) |
+| ODE sampler | `--sampler dopri5 --sde_a 0.3` (adaptive Dormand-Prince; `sde_a` unused; `--steps` ignored, NFE is adaptive) |
+| ODE solver settings | `torchdiffeq` `dopri5`, fp32, `atol=rtol=1e-5` |
 | `seed` | 0 |
 | Sampling batch | 500 |
 | Metrics | FID (Inception vs train 50k), FD-DINO (DINOv2-S vs train 50k), Precision/Recall (k=3, vs 10000 fixed train features, seed 0) |
 | Output | appended to `<mode>/eval.jsonl` |
 
+`--eval_sampler_ode {dopri5,ode}` selects the deterministic sampler; the default is `dopri5`.
+Euler (`--eval_sampler_ode ode --eval_steps_ode 100`) remains available but is not the reported
+protocol. Dormand-Prince is **evaluation-only**: GRPO training still rolls out the analytic-log-prob
+Euler–Maruyama SDE, because an adaptive ODE solver has no per-step transition log-prob to optimise.
+
 Fair comparison requires the same `n`, `seed`, samplers, checkpoint protocol and reference features
-across base and fine-tuned models.
+across base and fine-tuned models. Any base number produced with the Euler sampler must be re-evaluated
+with `dopri5` (`n=10000`, `seed=0`) before comparing it with these runs.
 
 ---
 
@@ -242,6 +250,7 @@ RESUME=1 bash scripts/launch_cifar_rerun.sh     # skip modes whose last.pt exist
 | `BATCH` | 64 |
 | `ITERS` | 1000 |
 | `EVAL_N` | 10000 |
+| `EVAL_SAMPLER_ODE` | `dopri5` (`ode` for the legacy Euler sampler) |
 | `DRL_CLIP` | empty (`None`) |
 | `DRY_RUN` / `RESUME` / `SKIP_DISC` / `SKIP_EVAL` / `FORCE` | 0 |
 | `PYTHON_CMD` | `uv run python` |
@@ -256,15 +265,18 @@ Launcher-level commands (as printed by `DRY_RUN=1`):
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/drl \
   --reward drl --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
+  --eval_sampler_ode dopri5 \
   --drl_mode online --drl_kind nonsat --disc checkpoints/disc/base200k.pt
 
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/mmd \
-  --reward mmd --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000
+  --reward mmd --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
+  --eval_sampler_ode dopri5
 
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/energy \
-  --reward energy --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000
+  --reward energy --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
+  --eval_sampler_ode dopri5
 ```
 
 Fully expanded training command for the representative DRL / `beta_static` run:
@@ -292,6 +304,6 @@ Evaluation command per mode:
 ```bash
 python scripts/eval_fm.py --ckpt <mode>/last.pt --n 10000 --steps 10 \
   --sampler sde --sde_a 0.3 --out <mode>/eval.jsonl
-python scripts/eval_fm.py --ckpt <mode>/last.pt --n 10000 --steps 100 \
-  --sampler ode --sde_a 0.3 --out <mode>/eval.jsonl
+python scripts/eval_fm.py --ckpt <mode>/last.pt --n 10000 \
+  --sampler dopri5 --sde_a 0.3 --out <mode>/eval.jsonl
 ```
