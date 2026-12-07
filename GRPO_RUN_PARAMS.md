@@ -33,7 +33,45 @@ point-in-time manifest for the experiment; each run also writes the resolved `ar
 
 ---
 
-## 2. Run grid and output layout
+## 2. Data splits, training and validation
+
+There is **no custom split file**: the project uses the official CIFAR-10 split written by
+`scripts/prepare_cifar10.py`.
+
+| Split | Files | Size | Used for |
+|---|---|---|---|
+| train | `data/cifar10/train_x.npy`, `train_y.npy` | 50000 | base FM training; DINO/Inception reference features; DRL positives; MMD/Energy reference; FID / FD-DINO / P-R reference |
+| test | `data/cifar10/test_x.npy`, `test_y.npy` | 10000 | only optional sanity stats in the offline discriminator; **not** used for reported metrics |
+
+Feature caches mirror the split and keep the image order: `cache/cifar10_{split}_{extractor}.pt`.
+
+Per stage:
+
+- **Base FM** (`scripts/train_fm.py`): samples only `train`, with replacement, plus a random
+  horizontal flip. There is no validation split, no validation loss and no early stopping. Model
+  selection is simply choosing an EMA milestone (`ema_0050000`, `ema_0100000`, `ema_0200000`).
+- **Offline discriminator** (`scripts/train_discriminator.py`): positives = cached train DINO
+  features; negatives = 50000 base-policy SDE samples (no real images). Internally the balanced
+  pos/neg set is split 90/10 (`val_frac=0.1`, `seed=0`) to restore the best-validation-BCE epoch;
+  this random split is reproducible by seed but is not stored as index lists. Test DINO features are
+  optional sanity statistics only.
+- **GRPO** (`scripts/train_cifar_grpo.py`): loads no real images. DRL positives and the
+  MMD/Energy reference come from `cache/cifar10_train_dino.pt`. There is no validation split and no
+  early stopping; training is a fixed `iters=1000`. The only progress signal is `train.jsonl`
+  (reward/KL/disc metrics) plus the final evaluation.
+- **Evaluation** (`scripts/eval_fm.py`): generated images are compared to **train** references:
+  FID mean/σ from all 50000 train Inception features; FD-DINO from all 50000 train DINO features;
+  Precision/Recall against a fixed 10000-feature train subset (`n_pr=10000`, `seed=0`, stored inside
+  `cifar10_train_inception_ref.pt`). The test split is not used.
+
+Consequence: the reported metrics measure fit/quality against the **train** reference, not a
+held-out test score. Fixed generator seed (0) and reference seeds make checkpoint comparisons
+reproducible.
+
+Toy runs use analytic synthetic distributions (no split); their reference sample is drawn once with
+`seed=123`, and evaluation uses fresh samples from the same analytic distribution.
+
+## 3. Run grid and output layout
 
 | Reward | Meaning | β modes |
 |---|---|---|
@@ -52,7 +90,7 @@ Old results (`runs/cifar_grpo_20k/`, `runs/cifar_grpo_mmd_energy_20k/`) are neve
 
 ---
 
-## 3. Shared GRPO / optimization parameters (all 9 runs)
+## 4. Shared GRPO / optimization parameters (all 9 runs)
 
 | Parameter | Value | Source |
 |---|---|---|
@@ -87,7 +125,7 @@ Advantages are group-normalized over the rollout batch (group = batch for uncond
 
 ---
 
-## 4. β / KL modes
+## 5. β / KL modes
 
 | Mode | `--beta` | `--mode` | Anchor |
 |---|---|---|---|
@@ -100,7 +138,7 @@ to the PPO loss.
 
 ---
 
-## 5. Reward settings
+## 6. Reward settings
 
 ### 5.1 DRL (online, non-saturating)
 
@@ -148,7 +186,7 @@ Both MMD and Energy are batch rewards on DINO features and use the same 5000-sam
 
 ---
 
-## 6. Offline discriminator warm start (`scripts/train_discriminator.py`)
+## 7. Offline discriminator warm start (`scripts/train_discriminator.py`)
 
 Run only if `checkpoints/disc/base200k.pt` is missing (the launcher does it automatically).
 
@@ -166,7 +204,7 @@ Run only if `checkpoints/disc/base200k.pt` is missing (the launcher does it auto
 
 ---
 
-## 7. Evaluation protocol
+## 8. Evaluation protocol
 
 Run by `run_cifar_grpo.py` after training each mode, on `last.pt`:
 
@@ -186,7 +224,7 @@ across base and fine-tuned models.
 
 ---
 
-## 8. Launch interface and overrides
+## 9. Launch interface and overrides
 
 ```bash
 bash scripts/launch_cifar_rerun.sh
@@ -210,7 +248,7 @@ RESUME=1 bash scripts/launch_cifar_rerun.sh     # skip modes whose last.pt exist
 
 ---
 
-## 9. Exact resolved commands
+## 10. Exact resolved commands
 
 Launcher-level commands (as printed by `DRY_RUN=1`):
 
