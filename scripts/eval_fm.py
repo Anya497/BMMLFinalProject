@@ -16,7 +16,7 @@ import torch
 
 from drlft.data import to_uint8
 from drlft.features import DinoFeatures, InceptionFeatures
-from drlft.fm import sample_euler
+from drlft.fm import sample_dopri5, sample_euler
 from drlft.metrics import frechet_distance, gaussian_stats, precision_recall
 from drlft.models import load_cifar_ema
 from drlft.sde import FlowGRPOSigma, sde_rollout
@@ -72,13 +72,16 @@ class Evaluator:
 
 @torch.no_grad()
 def generate(net, n: int, steps: int, seed: int, bs: int = 500, sampler: str = "ode", sde_a: float = 0.7) -> torch.Tensor:
-    """sampler='ode': deterministic Euler; 'sde': the Flow-GRPO policy sampler (sde.sde_rollout), i.e. what GRPO trains."""
+    """sampler='ode': deterministic Euler; 'dopri5': adaptive fp32 ODE (steps ignored, as in torchcfm's FID eval);
+    'sde': the Flow-GRPO policy sampler (sde.sde_rollout), i.e. what GRPO trains."""
     g = torch.Generator(device="cuda").manual_seed(seed)
     out = []
     for i in range(0, n, bs):
         m = min(bs, n - i)
         if sampler == "ode":
             x = sample_euler(net, m, (3, 32, 32), steps=steps, generator=g)
+        elif sampler == "dopri5":
+            x, _ = sample_dopri5(net, m, (3, 32, 32), generator=g)
         else:
             sig = FlowGRPOSigma(a=sde_a, t_min=1 / steps)
             x = sde_rollout(net, m, (3, 32, 32), n_steps=steps, sigma_fn=sig, generator=g, amp=True).xs[-1]
@@ -91,7 +94,7 @@ def main():
     ap.add_argument("--ckpt", type=Path, nargs="+", required=True)
     ap.add_argument("--n", type=int, default=10000)
     ap.add_argument("--steps", type=int, default=100, help="Euler steps of the eval ODE sampler")
-    ap.add_argument("--sampler", choices=["ode", "sde"], default="ode")
+    ap.add_argument("--sampler", choices=["ode", "dopri5", "sde"], default="ode")
     ap.add_argument("--sde_a", type=float, default=0.7, help="noise level a of sigma_t = a sqrt((1-t)/t)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
@@ -111,7 +114,7 @@ def main():
         t_gen = time.time() - t0
         rec = dict(ckpt=str(ck), step=torch.load(ck, map_location="cpu", weights_only=False)["step"],
                    n=args.n, sampler=args.sampler, sde_a=args.sde_a if args.sampler == "sde" else None,
-                   steps=args.steps, seed=args.seed, **ev(imgs), t_gen=t_gen, t_total=time.time() - t0)
+                   steps=None if args.sampler == "dopri5" else args.steps, seed=args.seed, **ev(imgs), t_gen=t_gen, t_total=time.time() - t0)
         print(json.dumps(rec), flush=True)
         with open(args.out, "a") as f:
             f.write(json.dumps(rec) + "\n")

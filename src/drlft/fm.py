@@ -25,3 +25,21 @@ def sample_euler(net, n: int, shape, steps: int = 100, device="cuda", amp: bool 
             v = net(ts[k].expand(n), x)
         x = x + v.float() * (ts[k + 1] - ts[k])
     return x
+
+
+@torch.no_grad()
+def sample_dopri5(net, n: int, shape, device="cuda", atol: float = 1e-5, rtol: float = 1e-5, generator=None):
+    """Adaptive dopri5 ODE sampler in fp32 (torchdiffeq), as in torchcfm's CIFAR-10 FID evaluation.
+    Returns (x, nfe)."""
+    from torchdiffeq import odeint
+
+    x = torch.randn(n, *shape, device=device, generator=generator)
+    nfe = 0
+
+    def f(t, x):
+        nonlocal nfe
+        nfe += 1
+        return net(t.expand(x.shape[0]), x)
+
+    ts = torch.tensor([0.0, 1.0], device=device)
+    return odeint(f, x, ts, method="dopri5", atol=atol, rtol=rtol)[-1], nfe
