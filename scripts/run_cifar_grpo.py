@@ -2,8 +2,8 @@
 
 Runs one reward (DRL, MMD or Energy) on the 20k base for beta=0, then beta>0 (static or
 iterative anchor), then evaluates each final checkpoint with the SDE-10/a=0.3 policy
-sampler and ODE-100. ``scripts/run_cifar_mmd_energy.py`` fans this script out over both
-batch-dependent rewards with a GPU-memory preflight.
+sampler and ODE-100. For several rewards, run this script once per reward (with different
+--reward and --out_dir) so runs do not overwrite each other.
 
 Designed for a GPU box (Kaggle/Colab). On CPU it refuses to start unless --allow_cpu.
 
@@ -14,8 +14,8 @@ Prerequisites (place in the repo root):
   cache/cifar10_train_inception_ref.pt
 
 Example (GPU):
-  uv run python scripts/run_cifar_night.py --modes beta0 beta_static --iters 1000 --eval_n 10000
-  uv run python scripts/run_cifar_night.py --dry_run            # print commands only
+  uv run python scripts/run_cifar_grpo.py --modes beta0 beta_static --iters 1000 --eval_n 10000
+  uv run python scripts/run_cifar_grpo.py --dry_run            # print commands only
 """
 
 from __future__ import annotations

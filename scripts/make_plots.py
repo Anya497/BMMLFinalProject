@@ -5,8 +5,8 @@ self-contained presentation bundle to ``<repo_root>/runs/presentation`` by
 default. Raw logs are never modified.
 
 Example:
-    uv run python scripts/make_presentation.py
-    uv run python scripts/make_presentation.py --out-dir /tmp/presentation
+    uv run python scripts/make_plots.py
+    uv run python scripts/make_plots.py --out-dir /tmp/presentation
 """
 
 from __future__ import annotations
@@ -502,7 +502,7 @@ def build_report(
     out.append("4. **Сэмплеры:** SDE-10 даёт большой выигрыш в скорости, но уступает ODE-100 по качеству; "
                "на базе 20k это разница заметнее, чем на 100k.")
     out.append("")
-    out.append("Воспроизведение: `uv run python scripts/make_presentation.py` "
+    out.append("Воспроизведение: `uv run python scripts/make_plots.py` "
                "(опционально `--repo-root PATH --out-dir PATH`).")
     out.append("")
     return "\n".join(out)

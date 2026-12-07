@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "make_presentation.py"
+SCRIPT = ROOT / "scripts" / "make_plots.py"
 
 pytestmark = pytest.mark.skipif(
     not (ROOT / "runs" / "toy_grpo_matrix").exists(),

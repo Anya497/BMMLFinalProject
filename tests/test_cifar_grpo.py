@@ -47,22 +47,22 @@ def _load_script(name: str):
     return mod
 
 
-def test_run_cifar_night_requires_discriminator_only_for_drl():
+def test_run_cifar_grpo_requires_discriminator_only_for_drl():
     from types import SimpleNamespace
 
-    mod = _load_script("run_cifar_night")
+    mod = _load_script("run_cifar_grpo")
     args = dict(base=Path("base.pt"), disc=Path("disc.pt"))
     assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="mmd", **args))
     assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="energy", **args))
     assert Path("disc.pt") in mod.required_artifacts(SimpleNamespace(reward="drl", **args))
 
 
-def test_run_cifar_night_dry_run_writes_nothing(tmp_path: Path):
+def test_run_cifar_grpo_dry_run_writes_nothing(tmp_path: Path):
     out = tmp_path / "existing_run"
     out.mkdir()
     summary = out / "night_summary.json"
     summary.write_text("sentinel")
-    cmd = [sys.executable, "scripts/run_cifar_night.py", "--reward", "mmd", "--dry_run",
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "mmd", "--dry_run",
            "--modes", "beta0", "--out_dir", str(out)]
     r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
