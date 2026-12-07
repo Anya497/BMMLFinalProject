@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,18 @@ def test_cifar_grpo_helpers(tmp_path: Path):
     assert ck["step"] == 7
     assert "ema" in ck and "model" in ck and "config" in ck
 
+    from types import SimpleNamespace
+
+    from drlft.rewards import Discriminator
+
+    disc = Discriminator(2, hidden=8, depth=2)
+    disc.config = dict(dim=2, hidden=8, depth=2, dropout=0.1)
+    disc_out = tmp_path / "disc_last.pt"
+    mod.save_disc(disc_out, SimpleNamespace(reward=SimpleNamespace(disc=disc)))
+    dck = torch.load(disc_out, map_location="cpu", weights_only=False)
+    assert dck["config"] == disc.config
+    assert set(dck["state"]) == set(disc.state_dict())
+
 
 def test_cifar_grpo_argparse_smoke():
     cmd = [sys.executable, "scripts/train_cifar_grpo.py", "--help"]
@@ -36,6 +49,11 @@ def test_cifar_grpo_argparse_smoke():
     assert "--reward" in r.stdout
     assert "--per_step_backward" in r.stdout
     assert "--no-per_step_backward" in r.stdout
+    assert "--drl_mode" in r.stdout
+    assert "--drl_kind" in r.stdout
+    assert "--drl_clip" in r.stdout
+    assert "--disc_lr" in r.stdout
+    assert "--disc_replay" in r.stdout
 
 
 def _load_script(name: str):
@@ -47,14 +65,21 @@ def _load_script(name: str):
     return mod
 
 
-def test_run_cifar_grpo_requires_discriminator_only_for_drl():
+def test_run_cifar_grpo_required_artifacts_follow_drl_mode():
     from types import SimpleNamespace
 
     mod = _load_script("run_cifar_grpo")
-    args = dict(base=Path("base.pt"), disc=Path("disc.pt"))
-    assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="mmd", **args))
-    assert Path("disc.pt") not in mod.required_artifacts(SimpleNamespace(reward="energy", **args))
-    assert Path("disc.pt") in mod.required_artifacts(SimpleNamespace(reward="drl", **args))
+    base, disc = Path("base.pt"), Path("disc.pt")
+    for reward in ("mmd", "energy"):
+        args = SimpleNamespace(base=base, disc=disc, reward=reward, drl_mode="static")
+        assert disc not in mod.required_artifacts(args)
+    # Online DRL trains its discriminator, so the checkpoint is only an optional warm start.
+    assert disc not in mod.required_artifacts(SimpleNamespace(base=base, disc=None, reward="drl",
+                                                              drl_mode="online"))
+    assert disc in mod.required_artifacts(SimpleNamespace(base=base, disc=disc, reward="drl",
+                                                          drl_mode="online"))
+    assert disc in mod.required_artifacts(SimpleNamespace(base=base, disc=disc, reward="drl",
+                                                          drl_mode="static"))
 
 
 def test_run_cifar_grpo_dry_run_writes_nothing(tmp_path: Path):
@@ -76,3 +101,70 @@ def test_cifar_run_artifacts_reward_rule():
     assert disc not in cifar_run_artifacts(base, disc, ("mmd", "energy"))
     with pytest.raises(ValueError):
         cifar_run_artifacts(base, None, "drl")
+
+
+def test_cifar_run_artifacts_online_drl_makes_discriminator_optional():
+    base, disc = Path("base.pt"), Path("disc.pt")
+    assert disc not in cifar_run_artifacts(base, None, "drl", drl_mode="online")
+    assert disc in cifar_run_artifacts(base, disc, "drl", drl_mode="online")
+    with pytest.raises(ValueError):
+        cifar_run_artifacts(base, None, "drl", drl_mode="static")
+    with pytest.raises(ValueError):
+        cifar_run_artifacts(base, disc, "drl", drl_mode="bogus")
+
+
+def test_cifar_run_artifacts_eval_flag_controls_inception_ref():
+    from drlft.artifacts import CIFAR_CACHE_INCEPTION_REF
+
+    base = Path("base.pt")
+    assert CIFAR_CACHE_INCEPTION_REF in cifar_run_artifacts(base, None, "mmd", eval=True)
+    assert CIFAR_CACHE_INCEPTION_REF not in cifar_run_artifacts(base, None, "mmd", eval=False)
+
+
+def test_run_cifar_grpo_dry_run_online_drl_prints_iterative(tmp_path: Path):
+    out = tmp_path / "dry_run"
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "drl", "--dry_run",
+           "--modes", "beta_iterative", "--out_dir", str(out)]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--drl_mode online" in r.stdout
+    assert "--drl_kind nonsat" in r.stdout
+    assert "--mode iterative" in r.stdout
+    assert "--disc_path" not in r.stdout  # online DRL without a warm-start checkpoint
+    assert not out.exists()  # dry runs must not create output directories
+
+
+def test_run_cifar_grpo_static_drl_requires_disc_and_defaults_to_rkl(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    base_cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "drl",
+                "--drl_mode", "static", "--dry_run", "--modes", "beta0",
+                "--out_dir", str(tmp_path / "out")]
+    missing = subprocess.run(base_cmd, cwd=root, capture_output=True, text=True, timeout=120)
+    assert missing.returncode == 2
+    assert "--disc is required" in missing.stderr
+
+    disc = tmp_path / "disc.pt"
+    disc.write_bytes(b"sentinel")
+    r = subprocess.run(base_cmd + ["--disc", str(disc)], cwd=root, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--drl_kind rkl" in r.stdout
+    assert f"--disc_path {disc}" in r.stdout
+
+
+def test_launch_cifar_rerun_dry_run_writes_nothing(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_rerun.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out)}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not out.exists()
+    assert r.stdout.count("scripts/run_cifar_grpo.py") == 3
+    for reward in ("drl", "mmd", "energy"):
+        assert f"--out_dir {out}/{reward}" in r.stdout
+    assert "--drl_mode online --drl_kind nonsat" in r.stdout
+    assert "--modes beta0 beta_static beta_iterative" in r.stdout

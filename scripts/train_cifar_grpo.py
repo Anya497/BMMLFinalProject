@@ -1,11 +1,15 @@
 """Flow-GRPO fine-tuning on CIFAR-10 (GRPO.md item 4).
 
-Example:
+Example (online DRL, non-saturating reward, optional warm-start discriminator):
+  uv run python scripts/train_cifar_grpo.py --base checkpoints/fm_cifar/ema_0200000.pt \
+      --reward drl --drl_mode online --disc_path checkpoints/disc/base200k.pt --beta 0.0 --iters 1000
+
+Example (static one-shot DRL, the old behaviour):
   uv run python scripts/train_cifar_grpo.py --base checkpoints/fm_cifar/ema_0020000.pt \
-      --reward drl --disc_path checkpoints/disc/base20k.pt --beta 0.0 --iters 1000
+      --reward drl --drl_mode static --disc_path checkpoints/disc/base20k.pt --beta 0.0 --iters 1000
 
 Saves checkpoints as {"ema": state_dict, "model": state_dict, "step": int, "config": ...}
-compatible with scripts/eval_fm.py.
+compatible with scripts/eval_fm.py. Online DRL also saves the current discriminator to disc_last.pt.
 
 --per_step_backward (default) accumulates gradients one PPO step at a time instead of keeping all
 SDE-step activation graphs until one backward; same update, much lower peak memory. Each logged row
@@ -46,11 +50,34 @@ def save_ckpt(path: Path, ema: dict[str, torch.Tensor], net: torch.nn.Module, st
                 "step": step, "config": config}, path)
 
 
+def save_disc(path: Path, reward_fn) -> None:
+    """Save the online discriminator (state + config) next to the policy checkpoints."""
+    disc = reward_fn.reward.disc
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"state": {k: v.detach().cpu() for k, v in disc.state_dict().items()},
+                "config": getattr(disc, "config", {})}, path)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", type=Path, default=Path("checkpoints/fm_cifar/ema_0020000.pt"))
+    ap.add_argument("--base", type=Path, default=Path("checkpoints/fm_cifar/ema_0200000.pt"))
     ap.add_argument("--reward", choices=["drl", "mmd", "energy"], default="drl")
-    ap.add_argument("--disc_path", type=Path, default=Path("checkpoints/disc/base20k.pt"))
+    ap.add_argument("--disc_path", type=Path, default=None,
+                    help="discriminator checkpoint; required for static DRL, optional warm start for online DRL")
+    ap.add_argument("--drl_mode", choices=["static", "online"], default="online",
+                    help="static = frozen one-shot discriminator; online = update it during GRPO")
+    ap.add_argument("--drl_kind", choices=["rkl", "js", "nonsat", "chi2"], default=None,
+                    help="logit -> reward transform; default: nonsat for online DRL, rkl for static")
+    ap.add_argument("--drl_clip", type=float, default=None,
+                    help="optional symmetric clamp of the discriminator logit before the reward transform")
+    ap.add_argument("--disc_lr", type=float, default=1e-4, help="online discriminator learning rate")
+    ap.add_argument("--disc_steps", type=int, default=1, help="BCE updates per GRPO iteration (online)")
+    ap.add_argument("--disc_bs", type=int, default=256, help="real/fake batch per discriminator update (online)")
+    ap.add_argument("--disc_replay", type=int, default=4, help="replay buffer size in rollout batches (online)")
+    ap.add_argument("--disc_wd", type=float, default=1e-4)
+    ap.add_argument("--disc_hidden", type=int, default=512)
+    ap.add_argument("--disc_depth", type=int, default=3)
+    ap.add_argument("--disc_dropout", type=float, default=0.1)
     ap.add_argument("--cache_dir", default="cache")
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=64)
@@ -73,6 +100,8 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    if args.reward == "drl" and args.drl_kind is None:
+        args.drl_kind = "nonsat" if args.drl_mode == "online" else "rkl"
 
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
@@ -93,10 +122,21 @@ def main():
     net_ref = copy.deepcopy(net).eval().requires_grad_(False) if args.beta > 0 else None
     del base
 
-    reward_kwargs = {}
     if args.reward == "drl":
-        reward_kwargs["disc_path"] = str(args.disc_path)
-    reward_fn = make_cifar_reward(args.reward, device=device, cache_dir=args.cache_dir, **reward_kwargs)
+        if args.drl_mode == "static" and args.disc_path is None:
+            raise SystemExit("--disc_path is required for --drl_mode static")
+        reward_fn = make_cifar_reward(
+            "drl", device=device, cache_dir=args.cache_dir,
+            disc_path=str(args.disc_path) if args.disc_path is not None else None,
+            online=args.drl_mode == "online", drl_kind=args.drl_kind, clip=args.drl_clip,
+            disc_lr=args.disc_lr, disc_steps=args.disc_steps, disc_bs=args.disc_bs,
+            disc_replay=args.disc_replay, disc_weight_decay=args.disc_wd,
+            disc_hidden=args.disc_hidden, disc_depth=args.disc_depth, disc_dropout=args.disc_dropout,
+            seed=args.seed,
+        )
+    else:
+        reward_fn = make_cifar_reward(args.reward, device=device, cache_dir=args.cache_dir)
+    online_drl = args.reward == "drl" and args.drl_mode == "online"
 
     cfg = GRPOConfig(n_steps=args.n_steps, sigma_a=args.sigma_a, ppo_epochs=args.ppo_epochs,
                      clip_eps=args.clip_eps, lr=args.lr, weight_decay=args.weight_decay,
@@ -109,6 +149,8 @@ def main():
     t0 = time.time()
     for it in range(1, args.iters + 1):
         m = trainer.train_step(args.batch)
+        if online_drl:
+            m.update(reward_fn.reward.last_stats)
         update_ema(ema, net, args.ema_decay)
         if args.beta > 0 and args.mode == "iterative" and net_ref is not None and it % args.anchor_refresh == 0:
             refresh_anchor(net_ref, net)
@@ -125,6 +167,8 @@ def main():
         if it % args.save_every == 0 or it == args.iters:
             save_ckpt(out_dir / f"ema_{it:07d}.pt", ema, net, it, config)
             save_ckpt(out_dir / "last.pt", ema, net, it, config)
+            if online_drl:
+                save_disc(out_dir / "disc_last.pt", reward_fn)
 
     print(f"done: {out_dir}")
 

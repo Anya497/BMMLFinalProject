@@ -22,25 +22,53 @@ DINOv2 weights are fetched by `torch.hub` from `dl.fbaipublicfiles.com`. If that
 - `scripts/train_toy_grpo.py`, `scripts/run_toy_matrix.py` — 2D toy GRPO runs and the full 3×3×3 matrix
 - `scripts/train_cifar_grpo.py` — CIFAR-10 Flow-GRPO training (writes `eval_fm.py`-compatible checkpoints)
 - `scripts/run_cifar_grpo.py` — chains CIFAR β=0/β>0 GRPO runs for one reward and evaluates them (GPU overnight)
+- `scripts/launch_cifar_rerun.sh` — full CIFAR grid on `ema_0200000.pt`: 3 rewards × 3 β modes
 
 ## GRPO fine-tuning
 
 `scripts/run_cifar_grpo.py` needs a CUDA box and the pretrained artifacts in the repo root:
-`checkpoints/fm_cifar/ema_0020000.pt`, `checkpoints/disc/base20k.pt`, and the `cache/` feature files.
-It refuses to start on CPU unless `--allow_cpu`; `--dry_run` prints the commands, `--resume` skips modes
-that already have `last.pt`. Results land in `--out_dir` (`runs/cifar_grpo_20k` by default), one subdir
-per β mode with `train.jsonl`, checkpoints, and `eval.jsonl`. Toy runs write `results.md` next to their metrics.
+`checkpoints/fm_cifar/ema_0200000.pt` and the `cache/` feature files. DRL also uses a discriminator
+warm start, normally `checkpoints/disc/base200k.pt` (train it with `scripts/train_discriminator.py`).
+It refuses to start on CPU unless `--allow_cpu`; `--dry_run` prints the commands without touching the
+filesystem, and `--resume` skips modes that already have `last.pt`. Results land in `--out_dir`
+(`runs/cifar_grpo_200k_rerun` by default), one subdir per β mode with `train.jsonl`, checkpoints, and
+`eval.jsonl`. Toy runs write `results.md` next to their metrics.
 
-For MMD/Energy (batch-dependent rewards), use a larger batch and separate output dirs per reward, e.g.:
+DRL has two modes. `--drl_mode online` (default) updates the small discriminator MLP during GRPO on
+real DINOv2 features vs the current policy's rollout features (plus a small replay buffer), and uses
+the non-saturating GAN reward `r = log D = -softplus(-s)`. The reward is computed before that
+iteration's discriminator update, so the next rollout sees the improved discriminator. `--drl_mode
+static` keeps the old frozen one-shot discriminator (then `--disc` is required). DINOv2 itself stays
+frozen in both modes. Online runs save the current discriminator to `disc_last.pt` and log
+`disc_loss`/`disc_acc`.
+
+The full re-run on the 200k base for all rewards and β modes is one command:
 
 ```bash
-uv run python scripts/run_cifar_grpo.py --reward mmd --batch 64 --out_dir runs/cifar_grpo_mmd_energy_20k/mmd
-uv run python scripts/run_cifar_grpo.py --reward energy --batch 64 --out_dir runs/cifar_grpo_mmd_energy_20k/energy
+bash scripts/launch_cifar_rerun.sh
+DRY_RUN=1 bash scripts/launch_cifar_rerun.sh   # print the 9 training commands, write nothing
+RESUME=1 bash scripts/launch_cifar_rerun.sh    # continue after an interruption
 ```
 
-The default `--per_step_backward` keeps one UNet activation graph alive instead of one per SDE step; the update is
-unchanged, but a batch of 64 fits on a normal GPU. The actual peak is `gpu_peak_reserved_gb` in the first rows of
-each `train.jsonl`.
+It trains the `base200k` warm-start discriminator if missing, then runs `drl`, `mmd` (RBF-kernel MMD)
+and `energy` (MMD with `k=-||z-z'||`, reported as MMD+MSE) for `beta0`, `beta_static` and
+`beta_iterative`, writing to `runs/cifar_grpo_200k_rerun/<reward>/<mode>/`. The equivalent per-reward
+commands are:
+
+```bash
+uv run python scripts/run_cifar_grpo.py --reward drl --drl_mode online \
+    --disc checkpoints/disc/base200k.pt --modes beta0 beta_static beta_iterative \
+    --batch 64 --out_dir runs/cifar_grpo_200k_rerun/drl
+uv run python scripts/run_cifar_grpo.py --reward mmd --modes beta0 beta_static beta_iterative \
+    --batch 64 --out_dir runs/cifar_grpo_200k_rerun/mmd
+uv run python scripts/run_cifar_grpo.py --reward energy --modes beta0 beta_static beta_iterative \
+    --batch 64 --out_dir runs/cifar_grpo_200k_rerun/energy
+```
+
+Batch 64 is used for all rewards: it gives each online discriminator update enough fake samples and
+still fits because of `--per_step_backward`, which keeps one UNet activation graph alive instead of
+one per SDE step. The update is unchanged; the actual peak is `gpu_peak_reserved_gb` in the first rows
+of each `train.jsonl`.
 
 Conventions: time $t=0$ is noise, $t=1$ is data; velocity nets are called as `net(t, x)`; images are in $[-1, 1]$.
 

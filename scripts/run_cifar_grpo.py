@@ -1,20 +1,26 @@
-"""Sequential overnight CIFAR-10 Flow-GRPO run (GRPO.md item 4).
+"""Sequential CIFAR-10 Flow-GRPO run (GRPO.md item 4).
 
-Runs one reward (DRL, MMD or Energy) on the 20k base for beta=0, then beta>0 (static or
+Runs one reward (DRL, MMD or Energy) on the chosen base for beta=0, then beta>0 (static or
 iterative anchor), then evaluates each final checkpoint with the SDE-10/a=0.3 policy
 sampler and ODE-100. For several rewards, run this script once per reward (with different
---reward and --out_dir) so runs do not overwrite each other.
+--reward and --out_dir) so runs do not overwrite each other; the top-level
+``scripts/launch_cifar_rerun.sh`` does exactly that for the full experiment grid.
+
+DRL defaults to ``--drl_mode online``: the discriminator MLP is updated during GRPO and the
+reward is the non-saturating ``log D``. Pass ``--drl_mode static`` for the old one-shot
+discriminator. ``--disc`` is required for static DRL and is an optional warm start for online DRL.
 
 Designed for a GPU box (Kaggle/Colab). On CPU it refuses to start unless --allow_cpu.
 
 Prerequisites (place in the repo root):
-  checkpoints/fm_cifar/ema_0020000.pt
-  checkpoints/disc/base20k.pt
+  checkpoints/fm_cifar/ema_0200000.pt
+  checkpoints/disc/base200k.pt        (only for DRL; optional warm start in online mode)
   cache/cifar10_train_dino.pt
   cache/cifar10_train_inception_ref.pt
 
 Example (GPU):
-  uv run python scripts/run_cifar_grpo.py --modes beta0 beta_static --iters 1000 --eval_n 10000
+  uv run python scripts/run_cifar_grpo.py --reward drl --drl_mode online \
+      --disc checkpoints/disc/base200k.pt --modes beta0 beta_static beta_iterative --iters 1000
   uv run python scripts/run_cifar_grpo.py --dry_run            # print commands only
 """
 
@@ -38,13 +44,18 @@ def free_gb(path: Path) -> float:
 
 
 def required_artifacts(args) -> list[Path]:
-    return cifar_run_artifacts(args.base, args.disc, (args.reward,))
+    return cifar_run_artifacts(args.base, args.disc, (args.reward,), drl_mode=args.drl_mode,
+                               eval=not getattr(args, "skip_eval", False))
 
 
 def preflight(args) -> None:
     missing = [str(p) for p in required_artifacts(args) if not (ROOT / p).exists()]
     if missing:
-        raise SystemExit("missing artifacts:\n  " + "\n  ".join(missing))
+        msg = "missing artifacts:\n  " + "\n  ".join(missing)
+        if args.dry_run:  # dry runs only inspect the command grid; a real run still fails below
+            print("warning: " + msg)
+        else:
+            raise SystemExit(msg)
     if not args.dry_run and not args.allow_cpu:
         import torch
         if not torch.cuda.is_available():
@@ -85,9 +96,22 @@ def mode_args(mode: str) -> list[str]:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", type=Path, default=Path("checkpoints/fm_cifar/ema_0020000.pt"))
-    ap.add_argument("--disc", type=Path, default=Path("checkpoints/disc/base20k.pt"))
-    ap.add_argument("--out_dir", type=Path, default=Path("runs/cifar_grpo_20k"))
+    ap.add_argument("--base", type=Path, default=Path("checkpoints/fm_cifar/ema_0200000.pt"))
+    ap.add_argument("--disc", type=Path, default=None,
+                    help="discriminator checkpoint; required for static DRL, optional warm start for online DRL")
+    ap.add_argument("--drl_mode", choices=["static", "online"], default="online")
+    ap.add_argument("--drl_kind", choices=["rkl", "js", "nonsat", "chi2"], default=None,
+                    help="logit -> reward transform; default: nonsat for online DRL, rkl for static")
+    ap.add_argument("--drl_clip", type=float, default=None)
+    ap.add_argument("--disc_lr", type=float, default=1e-4)
+    ap.add_argument("--disc_steps", type=int, default=1)
+    ap.add_argument("--disc_bs", type=int, default=256)
+    ap.add_argument("--disc_replay", type=int, default=4)
+    ap.add_argument("--disc_wd", type=float, default=1e-4)
+    ap.add_argument("--disc_hidden", type=int, default=512)
+    ap.add_argument("--disc_depth", type=int, default=3)
+    ap.add_argument("--disc_dropout", type=float, default=0.1)
+    ap.add_argument("--out_dir", type=Path, default=Path("runs/cifar_grpo_200k_rerun"))
     ap.add_argument("--modes", nargs="+", choices=["beta0", "beta_static", "beta_iterative"],
                     default=["beta0", "beta_static"])
     ap.add_argument("--reward", choices=["drl", "mmd", "energy"], default="drl")
@@ -111,6 +135,10 @@ def main():
     ap.add_argument("--dry_run", action="store_true")
     ap.add_argument("--allow_cpu", action="store_true")
     args = ap.parse_args()
+    if args.reward == "drl" and args.drl_mode == "static" and args.disc is None:
+        ap.error("--disc is required for --drl_mode static")
+    if args.reward == "drl" and args.drl_kind is None:
+        args.drl_kind = "nonsat" if args.drl_mode == "online" else "rkl"
 
     preflight(args)
     out_root = ROOT / args.out_dir
@@ -128,7 +156,6 @@ def main():
             cmd = [
                 sys.executable, str(ROOT / "scripts/train_cifar_grpo.py"),
                 "--base", str(args.base), "--reward", args.reward,
-                "--disc_path", str(args.disc),
                 "--iters", str(args.iters), "--batch", str(args.batch),
                 "--n_steps", str(args.n_steps), "--sigma_a", str(args.sigma_a),
                 "--ppo_epochs", str(args.ppo_epochs), "--lr", str(args.lr),
@@ -138,6 +165,16 @@ def main():
                 "--save_every", str(args.save_every), "--log_every", str(args.log_every),
                 "--out_dir", str(run_dir),
             ]
+            if args.reward == "drl":
+                if args.disc is not None:
+                    cmd += ["--disc_path", str(args.disc)]
+                cmd += ["--drl_mode", args.drl_mode, "--drl_kind", args.drl_kind]
+                if args.drl_clip is not None:
+                    cmd += ["--drl_clip", str(args.drl_clip)]
+                cmd += ["--disc_lr", str(args.disc_lr), "--disc_steps", str(args.disc_steps),
+                        "--disc_bs", str(args.disc_bs), "--disc_replay", str(args.disc_replay),
+                        "--disc_wd", str(args.disc_wd), "--disc_hidden", str(args.disc_hidden),
+                        "--disc_depth", str(args.disc_depth), "--disc_dropout", str(args.disc_dropout)]
             if mode != "beta0":
                 cmd += ["--mode", "iterative" if mode == "beta_iterative" else "static",
                         "--anchor_refresh", str(args.anchor_refresh)]
@@ -171,7 +208,8 @@ def main():
             summary.append({"mode": mode, "sampler": sampler, "eval_rc": rc, "eval_seconds": time.time() - st})
 
     if not args.dry_run:
-        payload = {"args": vars(args) | {"base": str(args.base), "disc": str(args.disc),
+        payload = {"args": vars(args) | {"base": str(args.base),
+                                         "disc": str(args.disc) if args.disc is not None else None,
                                          "out_dir": str(args.out_dir)},
                    "runs": summary, "seconds": time.time() - t_all}
         (out_root / "night_summary.json").write_text(json.dumps(payload, indent=2, default=str))

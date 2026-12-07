@@ -1,8 +1,18 @@
 """Reward sanity checks on Gaussians where the right answer is known."""
 
+import copy
+
 import torch
 
-from drlft.rewards import DiscriminatorReward, EnergyReward, MMDReward, train_discriminator
+from drlft.rewards import (
+    Discriminator,
+    DiscriminatorReward,
+    EnergyReward,
+    MMDReward,
+    OnlineDiscriminatorReward,
+    OnlineFeatureReward,
+    train_discriminator,
+)
 
 
 def _corr(a, b):
@@ -48,3 +58,57 @@ def test_discriminator_recovers_log_ratio():
     assert _corr(s, true) > 0.97
     assert (s - true).abs().mean() < 0.25
     assert 0.65 < info["best"]["val_acc"] < 0.75  # Bayes accuracy is Phi(0.5) ~ 0.69
+
+
+def test_nonsat_reward_is_log_d():
+    torch.manual_seed(0)
+    disc = Discriminator(2, hidden=8, depth=2).eval()
+    z = torch.randn(64, 2)
+    with torch.no_grad():
+        s = disc(z)
+    r = DiscriminatorReward(disc, kind="nonsat")(z)
+    assert torch.allclose(r, -torch.nn.functional.softplus(-s), atol=1e-6)
+
+
+def test_online_discriminator_learns_to_separate_real_from_fake():
+    torch.manual_seed(0)
+    real = torch.randn(6000, 2)
+    fake = torch.randn(1000, 2) + torch.tensor([2.0, 0.0])
+    disc = Discriminator(2, hidden=64, depth=2).eval()
+    with torch.no_grad():
+        disc.mu.copy_(real.mean(0))
+        disc.sd.copy_(real.std(0) + 1e-6)
+    rew = OnlineDiscriminatorReward(disc, real, kind="nonsat", lr=3e-3, bs=256,
+                                    replay_batches=0, seed=0)
+    probe_real, probe_fake = real[:512], fake[:512]
+    before = (rew(probe_real) - rew(probe_fake)).mean().item()
+    for _ in range(60):
+        idx = torch.randperm(fake.shape[0])[:256]
+        rew.update(fake[idx])
+    after = (rew(probe_real) - rew(probe_fake)).mean().item()
+    assert after > before
+    assert rew.last_stats["disc_acc"] > 0.6  # learns to tell real from shifted fakes
+
+
+def test_online_feature_reward_scores_before_updating_discriminator():
+    torch.manual_seed(0)
+    real = torch.randn(4000, 2)
+    fake = torch.randn(300, 2) + torch.tensor([1.5, 0.0])
+    disc = Discriminator(2, hidden=32, depth=2).eval()
+    with torch.no_grad():
+        disc.mu.copy_(real.mean(0))
+        disc.sd.copy_(real.std(0) + 1e-6)
+    inner = OnlineDiscriminatorReward(disc, real, lr=1e-2, bs=128, replay_batches=0, seed=0)
+    reward_fn = OnlineFeatureReward(lambda x: x, inner)
+    disc_before = copy.deepcopy(disc)
+    expected = DiscriminatorReward(disc_before, kind="nonsat")(fake)
+    params_before = [p.detach().clone() for p in disc.parameters()]
+
+    r = reward_fn(fake)
+
+    params_after = [p.detach().clone() for p in disc.parameters()]
+    assert r.shape == (fake.shape[0],)
+    assert any(not torch.equal(a, b) for a, b in zip(params_before, params_after))
+    # The reward uses the pre-update discriminator; the next rollout sees the update.
+    assert torch.allclose(r, expected, atol=1e-6)
+    assert inner.last_stats["disc_acc"] > 0.0
