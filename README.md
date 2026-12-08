@@ -51,10 +51,11 @@ DRY_RUN=1 bash scripts/launch_cifar_rerun.sh   # print the 9 training commands, 
 RESUME=1 bash scripts/launch_cifar_rerun.sh    # continue after an interruption
 ```
 
-It trains the `base200k` warm-start discriminator if missing, then runs `drl`, `mmd` (RBF-kernel MMD)
-and `energy` (MMD with `k=-||z-z'||`, reported as MMD+MSE) for `beta0`, `beta_static` and
-`beta_iterative`, writing to `runs/cifar_grpo_200k_rerun/<reward>/<mode>/`. The equivalent per-reward
-commands are:
+It first evaluates the base with the same protocol (SDE-10, `a=0.3`, and `dopri5`) into
+`$OUT/base_eval.jsonl` (set `BASE_EVAL=0` to skip), trains the `base200k` warm-start discriminator
+if missing, then runs `drl`, `mmd` (RBF-kernel MMD) and `energy` (MMD with `k=-||z-z'||`, reported as
+MMD+MSE) for `beta0`, `beta_static` and `beta_iterative`, writing to
+`runs/cifar_grpo_200k_rerun/<reward>/<mode>/`. The equivalent per-reward commands are:
 
 ```bash
 uv run python scripts/run_cifar_grpo.py --reward drl --drl_mode online \

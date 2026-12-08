@@ -17,7 +17,8 @@
 #   MODES="beta0 beta_static" bash scripts/launch_cifar_rerun.sh
 #   OUT=runs/other bash scripts/launch_cifar_rerun.sh
 #
-# Env overrides: BASE, OUT, DISC, MODES, REWARDS, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE, DRL_CLIP,
+# Env overrides: BASE, OUT, DISC, MODES, REWARDS, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE,
+#                SIGMA_A, EVAL_STEPS_SDE, LOGP_NORMALIZE, BASE_EVAL, DRL_CLIP,
 #                DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE, PYTHON_CMD.
 
 set -euo pipefail
@@ -34,6 +35,13 @@ BATCH="${BATCH:-64}"
 ITERS="${ITERS:-1000}"
 EVAL_N="${EVAL_N:-10000}"
 EVAL_SAMPLER_ODE="${EVAL_SAMPLER_ODE:-dopri5}"
+SIGMA_A="${SIGMA_A:-0.3}"
+EVAL_STEPS_SDE="${EVAL_STEPS_SDE:-10}"
+# "sum" matches the 200k runs. "mean" rescales the effective clip and KL by prod(shape),
+# so it is a separate hyperparameter regime and must be re-tuned (see GRPO_RUN_PARAMS.md).
+LOGP_NORMALIZE="${LOGP_NORMALIZE:-sum}"
+# Evaluate the base with the same SDE-10/a protocol as the runs (writes $OUT/base_eval.jsonl).
+BASE_EVAL="${BASE_EVAL:-1}"
 DRL_CLIP="${DRL_CLIP:-}"
 DRY_RUN="${DRY_RUN:-0}"
 RESUME="${RESUME:-0}"
@@ -64,6 +72,9 @@ echo "batch:    $BATCH"
 echo "iters:    $ITERS"
 echo "eval_n:   $EVAL_N"
 echo "eval_ode: $EVAL_SAMPLER_ODE"
+echo "sde:      steps=$EVAL_STEPS_SDE a=$SIGMA_A"
+echo "logp:     $LOGP_NORMALIZE"
+echo "base_eval: $BASE_EVAL"
 echo "resume:   $RESUME"
 echo "dry_run:  $DRY_RUN"
 echo
@@ -93,6 +104,14 @@ if [[ "$DRY_RUN" != "1" && "$RESUME" != "1" && "$FORCE" != "1" \
   exit 1
 fi
 
+if [[ "$BASE_EVAL" == "1" && "$SKIP_EVAL" != "1" && ! -f "$OUT/base_eval.jsonl" ]]; then
+  echo "[base] evaluating $BASE (sde-$EVAL_STEPS_SDE a=$SIGMA_A, $EVAL_SAMPLER_ODE) -> $OUT/base_eval.jsonl"
+  run "${PY[@]}" scripts/eval_fm.py --ckpt "$BASE" --n "$EVAL_N" --steps "$EVAL_STEPS_SDE" \
+      --sampler sde --sde_a "$SIGMA_A" --out "$OUT/base_eval.jsonl"
+  run "${PY[@]}" scripts/eval_fm.py --ckpt "$BASE" --n "$EVAL_N" --steps 100 \
+      --sampler "$EVAL_SAMPLER_ODE" --out "$OUT/base_eval.jsonl"
+fi
+
 if [[ "$SKIP_DISC" != "1" && " $REWARDS " == *" drl "* ]]; then
   if [[ -f "$DISC" ]]; then
     echo "[drl] reusing warm-start discriminator: $DISC"
@@ -108,7 +127,8 @@ for reward in $REWARDS; do
        --base "$BASE" --out_dir "$OUT/$reward"
        --reward "$reward" --modes $MODES
        --batch "$BATCH" --iters "$ITERS" --eval_n "$EVAL_N"
-       --eval_sampler_ode "$EVAL_SAMPLER_ODE")
+       --sigma_a "$SIGMA_A" --logp_normalize "$LOGP_NORMALIZE"
+       --eval_sampler_ode "$EVAL_SAMPLER_ODE" --eval_steps_sde "$EVAL_STEPS_SDE")
   if [[ "$reward" == "drl" ]]; then
     cmd+=(--drl_mode online --drl_kind nonsat)
     if [[ -n "$DRL_CLIP" ]]; then

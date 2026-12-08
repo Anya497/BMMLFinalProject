@@ -241,6 +241,57 @@ legacy context (Euler-100, `n=5000`).
 
 ---
 
+## 8b. Post-run correction: eval-mode policy (dropout bug)
+
+The 200k rerun above was trained with `GRPOTrainer` calling `net.train()`. The CIFAR UNet has 22
+`nn.Dropout(0.1)` modules, so `sde_rollout` (which produces `old_logp`) and the PPO recomputation of
+`log pi_theta` used **different dropout masks**. At iteration 1, with the weights still identical to
+the base, the logs already show this for every reward:
+
+| run (`iter=1`) | `mean|log rho|` | `clip_frac` | `KL` |
+|---|---:|---:|---:|
+| mmd / beta0 | 2.3265 | 0.7422 | 0.0000 |
+| mmd / beta_static | 2.3268 | 0.7422 | 1.1973 |
+| energy / beta0 | 2.3265 | 0.7426 | 0.0000 |
+| energy / beta_static | 2.3265 | 0.7422 | 1.1973 |
+| drl / beta0 | 2.3420 | 0.7378 | 0.0000 |
+| drl / beta_static | 2.3424 | 0.7391 | 1.2206 |
+
+`net_ref` was already in `eval()`, so the KL was nonzero before the first update as well. The policy
+being trained was also not the deterministic policy that `scripts/eval_fm.py` evaluates.
+
+**Fix:** `GRPOTrainer` now forces `net` and `net_ref` into `eval()` (constructor and `train_step`),
+and `scripts/train_cifar_grpo.py` loads the policy in `eval()`. A regression test with a dropout net
+asserts `ratio = 1`, `KL = 0` and `clip_frac = 0` before the first update.
+
+**Interpretation:** `runs/presentation_200k` and the tables below are diagnostics of the buggy run,
+not a fair test of Flow-GRPO. Re-run the grid after this fix before drawing conclusions.
+
+### Logp normalization
+
+`logp_normalize` stays `sum` (the true path log-prob, matching the 200k runs). `mean` is available
+(`LOGP_NORMALIZE=mean`, or `--logp_normalize mean`) but is **not** a drop-in fix: at fixed
+`clip_eps=0.2` and `beta=0.01`, dividing the log-prob by `3072` rescales the effective trust region
+by `1/3072` and makes `beta*KL` `3072x` stronger relative to the surrogate. Treat it as a new
+hyperparameter regime and re-tune `clip_eps`/`lr`/`beta` while watching `clip_frac`.
+
+### Base SDE eval
+
+The report protocol needs the base evaluated with the same sampler as the fine-tuned models. The
+launcher now writes `$OUT/base_eval.jsonl` (SDE-10 `a=0.3` and the configured ODE sampler) before
+the grid, unless `BASE_EVAL=0` or the file already exists. The standalone command is:
+
+```bash
+uv run python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0200000.pt \
+  --n 10000 --steps 10 --sampler sde --sde_a 0.3 --seed 0 \
+  --out runs/eval_base200k_sde10.jsonl
+```
+
+The existing `runs/eval_base200k_n10000.jsonl` only has the `dopri5` row, so SDE numbers for the base
+were previously not comparable to the per-mode `eval.jsonl` SDE rows.
+
+---
+
 ## 9. Launch interface and overrides
 
 ```bash
@@ -260,6 +311,10 @@ RESUME=1 bash scripts/launch_cifar_rerun.sh     # skip modes whose last.pt exist
 | `ITERS` | 1000 |
 | `EVAL_N` | 10000 |
 | `EVAL_SAMPLER_ODE` | `dopri5` (`ode` for the legacy Euler sampler) |
+| `SIGMA_A` | 0.3 |
+| `EVAL_STEPS_SDE` | 10 |
+| `LOGP_NORMALIZE` | `sum` (`mean` is opt-in, see §8b) |
+| `BASE_EVAL` | 1 (write `$OUT/base_eval.jsonl`) |
 | `DRL_CLIP` | empty (`None`) |
 | `DRY_RUN` / `RESUME` / `SKIP_DISC` / `SKIP_EVAL` / `FORCE` | 0 |
 | `PYTHON_CMD` | `uv run python` |
@@ -274,18 +329,18 @@ Launcher-level commands (as printed by `DRY_RUN=1`):
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/drl \
   --reward drl --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
-  --eval_sampler_ode dopri5 \
+  --sigma_a 0.3 --logp_normalize sum --eval_sampler_ode dopri5 --eval_steps_sde 10 \
   --drl_mode online --drl_kind nonsat --disc checkpoints/disc/base200k.pt
 
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/mmd \
   --reward mmd --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
-  --eval_sampler_ode dopri5
+  --sigma_a 0.3 --logp_normalize sum --eval_sampler_ode dopri5 --eval_steps_sde 10
 
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/energy \
   --reward energy --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
-  --eval_sampler_ode dopri5
+  --sigma_a 0.3 --logp_normalize sum --eval_sampler_ode dopri5 --eval_steps_sde 10
 ```
 
 Fully expanded training command for the representative DRL / `beta_static` run:

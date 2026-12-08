@@ -183,3 +183,12 @@ def test_launch_cifar_rerun_dry_run_writes_nothing(tmp_path: Path):
         assert f"--out_dir {out}/{reward}" in r.stdout
     assert "--drl_mode online --drl_kind nonsat" in r.stdout
     assert "--modes beta0 beta_static beta_iterative" in r.stdout
+    # The policy normalization and SDE protocol are explicit in the experiment command.
+    assert "--logp_normalize sum" in r.stdout
+    assert "--sigma_a 0.3" in r.stdout
+    assert "--eval_steps_sde 10" in r.stdout
+    # Base eval uses the same SDE-10/a=0.3 and ODE protocol, into the run root.
+    assert r.stdout.count("scripts/eval_fm.py") == 2
+    assert f"--out {out}/base_eval.jsonl" in r.stdout
+    assert "--sampler sde" in r.stdout
+    assert "--sampler dopri5" in r.stdout
