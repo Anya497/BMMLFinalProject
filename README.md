@@ -81,3 +81,9 @@ contains W₂/MMD² before→after tables for all 27 toy runs, CIFAR reward/KL d
 FID/FD-DINO/P/R bars, a sampler comparison, and the explicit `n=5000` (base) vs `n=10000`
 (fine-tuned) caveat. Generated artifacts stay under the symlinked `runs/` data directory and are not
 committed.
+
+`uv run python scripts/make_cifar_rerun_report.py` does the same for the finished
+`runs/cifar_grpo_200k_rerun` logs and writes `runs/presentation_200k/`: Markdown plus CSV/LaTeX
+tables and up to ten PNG figures covering SDE-10 vs `dopri5`, β=0 vs β static, training/KL/discriminator
+curves, precision/recall, timing and the legacy base-FM context. It reports the unfinished
+β iterative mode explicitly instead of inventing data.
