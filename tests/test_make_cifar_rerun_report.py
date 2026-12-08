@@ -12,8 +12,6 @@ SCRIPT = ROOT / "scripts" / "make_cifar_rerun_report.py"
 
 EXPECTED_FIGURES = (
     "eval_dopri5_bars.png",
-    "eval_sde_bars.png",
-    "sde_vs_dopri5.png",
     "fid_heatmap.png",
     "training_rewards.png",
     "training_kl.png",
@@ -21,6 +19,15 @@ EXPECTED_FIGURES = (
     "precision_recall.png",
     "training_time.png",
     "base_fm_context.png",
+)
+
+EXPECTED_TABLES = (
+    "summary.csv",
+    "deltas.csv",
+    "timing.csv",
+    "base_eval.csv",
+    "base_comparison.csv",
+    "summary.tex",
 )
 
 
@@ -74,6 +81,27 @@ def _build_logs(root: Path) -> Path:
     iterative = runs_root / "mmd" / "beta_iterative"
     iterative.mkdir(parents=True)
     (iterative / "train.log").write_text("iter 1\n", encoding="utf-8")
+    # Same-protocol base eval: one dopri5 row.
+    _write_jsonl(
+        root / "runs" / "eval_base200k_n10000.jsonl",
+        [
+            {
+                "ckpt": "/tmp/base.pt",
+                "step": 200000,
+                "n": 1000,
+                "sampler": "dopri5",
+                "sde_a": None,
+                "steps": None,
+                "seed": 0,
+                "fid": 5.5,
+                "fd_dino": 100.0,
+                "precision": 0.70,
+                "recall": 0.62,
+                "t_gen": 80.0,
+                "t_total": 90.0,
+            }
+        ],
+    )
     _write_jsonl(
         root / "runs" / "fid_curve.jsonl",
         [
@@ -93,42 +121,81 @@ def _digest(path: Path) -> str:
     return hasher.hexdigest()
 
 
+def _run_report(root: Path, runs_root: Path, out_dir: Path, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--repo-root", str(root),
+         "--runs-root", str(runs_root), "--out-dir", str(out_dir), *extra],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_report_bundle_is_reproducible_from_logs(tmp_path: Path) -> None:
     runs_root = _build_logs(tmp_path)
     before = _digest(runs_root)
     out_dir = tmp_path / "presentation_200k"
 
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--repo-root", str(tmp_path),
-         "--runs-root", str(runs_root), "--out-dir", str(out_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_report(tmp_path, runs_root, out_dir)
     assert result.returncode == 0, result.stderr
 
     report = (out_dir / "README.md").read_text(encoding="utf-8")
     assert "β iterative" in report
     assert "не завершён" in report
     assert "dopri5" in report
+    # The bundle is dopri5-only: no SDE analysis section or SDE figure.
+    assert "## Качество: SDE" not in report
+    assert "eval_sde_bars" not in report
+    assert "sde_vs_dopri5" not in report
+    # Base rows and comparisons are present.
+    assert "Base FM 200k" in report
+    assert "База 200k против лучшего GRPO" in report
+    # Figures are embedded as data URIs by default.
+    assert "data:image/png;base64," in report
+    assert "](figures/" not in report
 
-    for name in ("summary_long.csv", "summary_wide.csv", "deltas.csv", "timing.csv", "summary.tex"):
+    for name in EXPECTED_TABLES:
         assert (out_dir / "tables" / name).exists(), name
     for name in EXPECTED_FIGURES:
         assert (out_dir / "figures" / name).exists(), name
 
-    with (out_dir / "tables" / "summary_long.csv").open(encoding="utf-8", newline="") as handle:
-        long_rows = list(csv.DictReader(handle))
-    # 2 completed rewards × 2 modes × 2 samplers.
-    assert len(long_rows) == 8
-    assert {row["sampler"] for row in long_rows} == {"sde", "dopri5"}
+    with (out_dir / "tables" / "summary.csv").open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        summary_rows = list(reader)
+        assert "sampler" not in (reader.fieldnames or [])
+    # 2 completed rewards × 2 modes; SDE rows are ignored.
+    assert len(summary_rows) == 4
+    assert all(row["reward"] in {"mmd", "drl"} for row in summary_rows)
 
     with (out_dir / "tables" / "deltas.csv").open(encoding="utf-8", newline="") as handle:
         delta_rows = list(csv.DictReader(handle))
-    # 2 rewards × 2 samplers × 4 metrics.
-    assert len(delta_rows) == 16
+    # 2 rewards × 4 metrics.
+    assert len(delta_rows) == 8
 
-    assert "dopri5" in (out_dir / "tables" / "summary.tex").read_text(encoding="utf-8")
+    with (out_dir / "tables" / "base_eval.csv").open(encoding="utf-8", newline="") as handle:
+        base_rows = list(csv.DictReader(handle))
+    assert len(base_rows) == 1
+    assert base_rows[0]["step"] == "200000"
+
+    with (out_dir / "tables" / "base_comparison.csv").open(encoding="utf-8", newline="") as handle:
+        comparison_rows = list(csv.DictReader(handle))
+    assert len(comparison_rows) == 4
+
+    tex = (out_dir / "tables" / "summary.tex").read_text(encoding="utf-8")
+    assert "dopri5" not in tex
+    assert "Base FM 200k" in tex
 
     # Raw logs must stay byte-for-byte identical.
     assert _digest(runs_root) == before
+
+
+def test_no_embed_images_flag_links_figures(tmp_path: Path) -> None:
+    runs_root = _build_logs(tmp_path)
+    out_dir = tmp_path / "presentation_linked"
+
+    result = _run_report(tmp_path, runs_root, out_dir, "--no-embed-images")
+    assert result.returncode == 0, result.stderr
+
+    report = (out_dir / "README.md").read_text(encoding="utf-8")
+    assert "data:image/png;base64," not in report
+    assert "![dopri5 quality](figures/eval_dopri5_bars.png)" in report

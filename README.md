@@ -84,6 +84,9 @@ committed.
 
 `uv run python scripts/make_cifar_rerun_report.py` does the same for the finished
 `runs/cifar_grpo_200k_rerun` logs and writes `runs/presentation_200k/`: Markdown plus CSV/LaTeX
-tables and up to ten PNG figures covering SDE-10 vs `dopri5`, β=0 vs β static, training/KL/discriminator
-curves, precision/recall, timing and the legacy base-FM context. It reports the unfinished
-β iterative mode explicitly instead of inventing data.
+tables and eight PNG figures. The analysis is `dopri5`-only and compares every GRPO run against the
+same-protocol base 200k evaluation in `runs/eval_base200k_n10000.jsonl` (`n=10000`, `seed=0`); it
+covers β=0 vs β static, training/KL/discriminator curves, precision/recall, timing and the legacy
+base-FM context. Figures are embedded in the Markdown as base64 so the report opens without relative
+paths (`--no-embed-images` writes plain links instead). It reports the unfinished β iterative mode
+explicitly instead of inventing data.

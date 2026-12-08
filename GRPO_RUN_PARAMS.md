@@ -228,7 +228,16 @@ Euler–Maruyama SDE, because an adaptive ODE solver has no per-step transition 
 
 Fair comparison requires the same `n`, `seed`, samplers, checkpoint protocol and reference features
 across base and fine-tuned models. Any base number produced with the Euler sampler must be re-evaluated
-with `dopri5` (`n=10000`, `seed=0`) before comparing it with these runs.
+with `dopri5` (`n=10000`, `seed=0`) before comparing it with these runs. The same-protocol base 200k
+eval is now stored in `runs/eval_base200k_n10000.jsonl`; regenerate it with:
+
+```bash
+python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0200000.pt --n 10000 --sampler dopri5 \
+  --out runs/eval_base200k_n10000.jsonl
+```
+
+The report generator consumes this file by default; the older `runs/fid_curve.jsonl` is used only as
+legacy context (Euler-100, `n=5000`).
 
 ---
 
