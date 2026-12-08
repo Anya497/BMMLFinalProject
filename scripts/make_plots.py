@@ -22,6 +22,8 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt  # noqa: E402
 
+from drlft.reporting import configure_style, load_jsonl, save_figure  # noqa: E402
+
 DATASETS = ("gmm8", "checkerboard", "moons")
 REWARDS = ("mmd", "energy", "drl")
 TOY_MODES = ("beta0", "beta_static", "beta_iterative")
@@ -56,11 +58,6 @@ FIGURES = (
 def load_json(path: Path) -> dict[str, Any]:
     """Read one JSON artifact."""
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read a JSONL artifact, skipping blank lines."""
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def load_toy(toy_dir: Path) -> dict[tuple[str, str, str], dict[str, Any]]:
@@ -139,26 +136,6 @@ def nearest(rows: list[dict[str, Any]], iteration: int) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- figures
-
-
-def configure_style() -> None:
-    plt.rcParams.update(
-        {
-            "font.family": "DejaVu Sans",
-            "font.size": 10,
-            "axes.grid": True,
-            "grid.alpha": 0.25,
-            "figure.dpi": 120,
-            "savefig.dpi": 160,
-        }
-    )
-
-
-def save_figure(fig: plt.Figure, path: Path) -> None:
-    # Manual subplots_adjust calls already reserve room for suptitles/legends;
-    # tight_layout would override them and can clip the figure-level legend.
-    fig.savefig(path, bbox_inches="tight")
-    plt.close(fig)
 
 
 def toy_legend(fig: plt.Figure, ax: plt.Axes) -> None:
