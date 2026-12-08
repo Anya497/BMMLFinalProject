@@ -118,7 +118,7 @@ def main():
     base = load_cifar_ema(args.base, device=device)
     net = make_cifar_unet().to(device)
     net.load_state_dict(base.state_dict())
-    net.train()
+    net.eval()  # dropout off for GRPO, see GRPOTrainer.train_step
     net_ref = copy.deepcopy(net).eval().requires_grad_(False) if args.beta > 0 else None
     del base
 

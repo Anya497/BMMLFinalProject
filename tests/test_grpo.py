@@ -141,3 +141,27 @@ def test_ode_last_step_excluded():
     trainer = GRPOTrainer(net, reward_fn=lambda x: x[:, 0], shape=(2,), config=cfg)
     metrics = trainer.train_step(batch_size=16)
     assert torch.isfinite(torch.tensor(metrics["loss"]))
+
+
+class DropoutVelocityNet(torch.nn.Module):
+    """Toy velocity net with dropout, like the CIFAR UNet (dropout=0.1)."""
+
+    def __init__(self):
+        super().__init__()
+        self.inner = tiny_net()
+        self.drop = torch.nn.Dropout(0.5)
+
+    def forward(self, t, x):
+        return self.drop(self.inner(t, x))
+
+
+def test_train_step_disables_dropout():
+    """With lr=0 the policy never changes, so the PPO ratio must stay exactly 1 even for a dropout net;
+    a nonzero log ratio means rollout and recompute used different dropout masks."""
+    torch.manual_seed(0)
+    net = DropoutVelocityNet().train()
+    cfg = GRPOConfig(n_steps=6, lr=0.0, ppo_epochs=2, device="cpu")
+    tr = GRPOTrainer(net, lambda x: -(x**2).sum(1), (2,), config=cfg)
+    out = tr.train_step(32)
+    assert out["mean_abs_log_ratio"] < 1e-4
+    assert out["clip_frac"] == 0.0

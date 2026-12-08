@@ -153,7 +153,11 @@ class GRPOTrainer:
         return traj, rewards, old_logp, adv, sigma_fn
 
     def train_step(self, batch_size: int, generator: torch.Generator | None = None) -> dict[str, float]:
-        self.net.train()
+        # eval() on purpose: gradients still flow, but dropout must be off. With dropout on, the rollout
+        # log pi_old and the recomputed log pi_theta use different masks; on the CIFAR UNet (dropout=0.1)
+        # that alone gives |log ratio| of 0.2 (step 0) to 9 nats (step 8) before any update, so PPO
+        # clipping fires on most samples and the update is driven by dropout noise, not the reward.
+        self.net.eval()
         traj, rewards, old_logp, adv, sigma_fn = self.collect(batch_size, generator=generator)
         eligible = eligible_step_indices(self.cfg.n_steps, self.cfg.ode_last_step)
         adv_b = adv.detach()
