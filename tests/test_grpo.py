@@ -14,6 +14,21 @@ def tiny_net():
     return ToyVelocityNet(dim=2, hidden=32, depth=2, t_freqs=8)
 
 
+class DropoutVelocityNet(torch.nn.Module):
+    """Tiny velocity net with dropout, to catch train/eval-mode bugs in the GRPO ratio."""
+
+    def __init__(self, dim: int = 8, hidden: int = 32, p: float = 0.5):
+        super().__init__()
+        self.net = torch.nn.Sequential(
+            torch.nn.Linear(dim + 1, hidden), torch.nn.SiLU(), torch.nn.Dropout(p),
+            torch.nn.Linear(hidden, hidden), torch.nn.SiLU(), torch.nn.Dropout(p),
+            torch.nn.Linear(hidden, dim),
+        )
+
+    def forward(self, t: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        return self.net(torch.cat([x, t.view(-1, 1).to(x.dtype)], 1))
+
+
 def test_advantage_normalization():
     r = torch.tensor([1.0, 2.0, 3.0, 4.0])
     a = compute_advantages(r)
@@ -50,6 +65,27 @@ def test_logp_ratio_one_before_update():
         mean, std, _ = sde_step_mean_std(net, traj.xs[k], traj.ts[k], traj.ts[k + 1] - traj.ts[k], sigma_fn)
         lp = gaussian_logprob(traj.xs[k + 1], mean, std)
         assert torch.allclose(lp, traj.logp[k], atol=1e-4)
+
+
+def test_policy_is_eval_mode_with_dropout():
+    """Regression for the 200k rerun: train-mode dropout made ratio != 1 and KL > 0 before any update.
+
+    With the policy and the reference in eval() and lr=0, the first PPO pass must reproduce the
+    rollout log-prob exactly (ratio = 1, KL = 0). A dropout net makes this fail if train_step ever
+    calls net.train().
+    """
+    torch.manual_seed(0)
+    net = DropoutVelocityNet()
+    ref = copy.deepcopy(net)
+    cfg = GRPOConfig(n_steps=4, ppo_epochs=1, lr=0.0, device="cpu", beta=0.01,
+                     logp_normalize="sum")
+    trainer = GRPOTrainer(net, reward_fn=lambda x: x[:, 0], shape=(8,), net_ref=ref, config=cfg)
+    metrics = trainer.train_step(batch_size=16)
+    assert not net.training
+    assert not ref.training
+    assert abs(metrics["mean_abs_log_ratio"]) < 1e-6
+    assert abs(metrics["kl"]) < 1e-6
+    assert metrics["clip_frac"] == 0.0
 
 
 def test_per_step_backward_matches_single_backward():

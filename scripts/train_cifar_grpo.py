@@ -118,7 +118,9 @@ def main():
     base = load_cifar_ema(args.base, device=device)
     net = make_cifar_unet().to(device)
     net.load_state_dict(base.state_dict())
-    net.train()
+    # GRPO needs a deterministic policy: dropout must stay off, otherwise the rollout log-prob
+    # and the PPO recomputation use different masks (see drlft.grpo). GRPOTrainer enforces this too.
+    net.eval()
     net_ref = copy.deepcopy(net).eval().requires_grad_(False) if args.beta > 0 else None
     del base
 

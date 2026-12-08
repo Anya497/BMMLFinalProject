@@ -7,6 +7,12 @@ computed over the rollout batch (group=batch for unconditional models).
 Gradients are accumulated one PPO step at a time by default (`GRPOConfig.per_step_backward`). That is
 mathematically the same update as summing the step losses before one backward pass, but it keeps only
 one UNet activation graph alive, which is required to train CIFAR at a useful batch size on one GPU.
+
+The policy is kept in `eval()` mode throughout GRPO. The CIFAR UNet has dropout, so a `train()`-mode
+policy would use different dropout masks for the rollout (`old_logp`) and for the PPO recomputation
+of `log pi_theta`, making the importance ratio noise even with unchanged weights; the KL would also
+compare a stochastic policy against the deterministic `net_ref`. With the policy in `eval()`, the
+function GRPO optimizes is exactly the one `scripts/eval_fm.py` samples (dropout off).
 """
 
 from __future__ import annotations
@@ -36,7 +42,10 @@ class GRPOConfig:
     weight_decay: float = 0.0
     max_grad_norm: float | None = 1.0
     adv_eps: float = 1e-8
-    # logp normalization: "sum" matches gaussian_logprob; "mean" divides by sample dimensionality.
+    # logp normalization: "sum" is the true path log-prob (default, matches earlier runs);
+    # "mean" divides by the sample dimensionality. At fixed clip_eps/beta, "mean" rescales the
+    # effective PPO trust region by 1/prod(shape) and makes beta*KL prod(shape) times stronger
+    # relative to the surrogate, so it is a new hyperparameter regime, not a drop-in bug fix.
     logp_normalize: str = "sum"
     # Which source steps to train on. None = all eligible steps (0..N-2 when ode_last_step, else 0..N-1).
     # Can be an int (random subset size per PPO epoch) or an explicit sequence of step indices.
@@ -128,6 +137,12 @@ class GRPOTrainer:
         self.cfg = config or GRPOConfig()
         if self.cfg.beta > 0 and self.net_ref is None:
             raise ValueError("net_ref is required when beta > 0")
+        # The PPO ratio compares log pi_theta with the rollout log pi_old, and the KL compares
+        # v_theta with v_ref, so both nets must be deterministic in (x, t). Dropout/BN resampling
+        # between those forwards would turn the ratio into noise (the 200k-run bug).
+        self.net.eval()
+        if self.net_ref is not None:
+            self.net_ref.eval()
         self.opt = torch.optim.AdamW(self.net.parameters(), lr=self.cfg.lr, weight_decay=self.cfg.weight_decay)
         self._step = 0
 
@@ -153,7 +168,9 @@ class GRPOTrainer:
         return traj, rewards, old_logp, adv, sigma_fn
 
     def train_step(self, batch_size: int, generator: torch.Generator | None = None) -> dict[str, float]:
-        self.net.train()
+        # Keep the policy deterministic: do NOT call self.net.train() here. See the module
+        # docstring and GRPO.md; train-mode dropout made the pre-update ratio/KL nonzero in 200k.
+        self.net.eval()
         traj, rewards, old_logp, adv, sigma_fn = self.collect(batch_size, generator=generator)
         eligible = eligible_step_indices(self.cfg.n_steps, self.cfg.ode_last_step)
         adv_b = adv.detach()
