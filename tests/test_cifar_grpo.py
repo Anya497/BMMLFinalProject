@@ -192,3 +192,17 @@ def test_launch_cifar_rerun_dry_run_writes_nothing(tmp_path: Path):
     assert f"--out {out}/base_eval.jsonl" in r.stdout
     assert "--sampler sde" in r.stdout
     assert "--sampler dopri5" in r.stdout
+
+
+def test_launch_cifar_rerun_can_skip_base_eval(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "BASE_EVAL": "0"}
+    r = subprocess.run(["bash", str(root / "scripts" / "launch_cifar_rerun.sh")], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "scripts/eval_fm.py" not in r.stdout
+    assert not out.exists()
