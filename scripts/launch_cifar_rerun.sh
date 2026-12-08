@@ -16,9 +16,10 @@
 #   RESUME=1 bash scripts/launch_cifar_rerun.sh           # skip modes whose last.pt exists
 #   MODES="beta0 beta_static" bash scripts/launch_cifar_rerun.sh
 #   OUT=runs/other bash scripts/launch_cifar_rerun.sh
+#   SAVE_WEIGHTS=0 bash scripts/launch_cifar_rerun.sh     # metrics only: no weights, no eval
 #
 # Env overrides: BASE, OUT, DISC, MODES, REWARDS, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE,
-#                SIGMA_A, EVAL_STEPS_SDE, LOGP_NORMALIZE, BASE_EVAL, DRL_CLIP,
+#                SIGMA_A, EVAL_STEPS_SDE, LOGP_NORMALIZE, BASE_EVAL, SAVE_WEIGHTS, DRL_CLIP,
 #                DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE, PYTHON_CMD.
 
 set -euo pipefail
@@ -42,6 +43,8 @@ EVAL_STEPS_SDE="${EVAL_STEPS_SDE:-10}"
 LOGP_NORMALIZE="${LOGP_NORMALIZE:-sum}"
 # Evaluate the base with the same SDE-10/a protocol as the runs (writes $OUT/base_eval.jsonl).
 BASE_EVAL="${BASE_EVAL:-1}"
+# 0 = metrics-only run: forward --no-save_weights (no policy/disc checkpoints) and skip evaluation.
+SAVE_WEIGHTS="${SAVE_WEIGHTS:-1}"
 DRL_CLIP="${DRL_CLIP:-}"
 DRY_RUN="${DRY_RUN:-0}"
 RESUME="${RESUME:-0}"
@@ -51,6 +54,11 @@ FORCE="${FORCE:-0}"
 PYTHON_CMD="${PYTHON_CMD:-uv run python}"
 
 read -r -a PY <<< "$PYTHON_CMD"
+
+if [[ "$SAVE_WEIGHTS" == "0" && "$SKIP_EVAL" != "1" ]]; then
+  echo "[run] SAVE_WEIGHTS=0: skipping evaluation (no checkpoints to load)"
+  SKIP_EVAL=1
+fi
 
 run() {
   if [[ "$DRY_RUN" == "1" ]]; then
@@ -74,7 +82,12 @@ echo "eval_n:   $EVAL_N"
 echo "eval_ode: $EVAL_SAMPLER_ODE"
 echo "sde:      steps=$EVAL_STEPS_SDE a=$SIGMA_A"
 echo "logp:     $LOGP_NORMALIZE"
-echo "base_eval: $BASE_EVAL"
+if [[ "$SKIP_EVAL" == "1" ]]; then
+  echo "base_eval: 0 (evaluation skipped)"
+else
+  echo "base_eval: $BASE_EVAL"
+fi
+echo "save_wts: $SAVE_WEIGHTS"
 echo "resume:   $RESUME"
 echo "dry_run:  $DRY_RUN"
 echo
@@ -115,6 +128,9 @@ fi
 if [[ "$SKIP_DISC" != "1" && " $REWARDS " == *" drl "* ]]; then
   if [[ -f "$DISC" ]]; then
     echo "[drl] reusing warm-start discriminator: $DISC"
+  elif [[ "$SAVE_WEIGHTS" == "0" ]]; then
+    echo "[drl] no warm-start discriminator at $DISC; running online DRL from scratch (weights are not saved)"
+    SKIP_DISC=1
   else
     name="$(basename "$DISC" .pt)"
     echo "[drl] training warm-start discriminator -> $DISC"
@@ -143,6 +159,9 @@ for reward in $REWARDS; do
   fi
   if [[ "$SKIP_EVAL" == "1" ]]; then
     cmd+=(--skip_eval)
+  fi
+  if [[ "$SAVE_WEIGHTS" == "0" ]]; then
+    cmd+=(--no-save_weights)
   fi
   run "${cmd[@]}"
 done

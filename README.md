@@ -23,6 +23,7 @@ DINOv2 weights are fetched by `torch.hub` from `dl.fbaipublicfiles.com`. If that
 - `scripts/train_cifar_grpo.py` — CIFAR-10 Flow-GRPO training (writes `eval_fm.py`-compatible checkpoints)
 - `scripts/run_cifar_grpo.py` — chains CIFAR β=0/β>0 GRPO runs for one reward and evaluates them (GPU overnight)
 - `scripts/launch_cifar_rerun.sh` — full CIFAR grid on `ema_0200000.pt`: 3 rewards × 3 β modes
+- `scripts/launch_cifar_drl_test.sh` — DRL-only fix check on `ema_0200000.pt`; logs metrics, saves no weights
 - `GRPO_RUN_PARAMS.md` — frozen manifest of every model, reward, hyperparameter and eval setting for that re-run
 
 ## GRPO fine-tuning
@@ -71,6 +72,12 @@ Batch 64 is used for all rewards: it gives each online discriminator update enou
 still fits because of `--per_step_backward`, which keeps one UNet activation graph alive instead of
 one per SDE step. The update is unchanged; the actual peak is `gpu_peak_reserved_gb` in the first rows
 of each `train.jsonl`.
+
+For a quick DRL-only check of the eval-mode dropout fix, use
+`bash scripts/launch_cifar_drl_test.sh` (e.g. `ITERS=200 bash scripts/launch_cifar_drl_test.sh`).
+It is a preset over the same launcher with `REWARDS=drl SAVE_WEIGHTS=0`: `train.jsonl` is written,
+but no policy/discriminator checkpoints are produced and FID evaluation is skipped. Iteration 1
+should now show `mean_abs_log_ratio ≈ 0` and `clip_frac ≈ 0` because the policy stays in eval mode.
 
 Conventions: time $t=0$ is noise, $t=1$ is data; velocity nets are called as `net(t, x)`; images are in $[-1, 1]$.
 

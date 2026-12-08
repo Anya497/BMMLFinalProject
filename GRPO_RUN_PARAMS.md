@@ -290,6 +290,15 @@ uv run python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0200000.pt \
 The existing `runs/eval_base200k_n10000.jsonl` only has the `dopri5` row, so SDE numbers for the base
 were previously not comparable to the per-mode `eval.jsonl` SDE rows.
 
+### DRL-only fix check without weights
+
+`scripts/launch_cifar_drl_test.sh` is a preset over the launcher (`REWARDS=drl`, `SAVE_WEIGHTS=0`).
+It writes `train.jsonl` and `night_summary.json` only: no policy or discriminator checkpoints, and
+no evaluation (there is nothing for `eval_fm.py` to load). Use it to verify the dropout fix before
+committing GPU time to a full weighted grid. Iteration 1 should have `mean_abs_log_ratio ~= 0` and
+`clip_frac ~= 0`; the pre-fix values were ~2.33 and ~0.74. `SAVE_WEIGHTS=0` is also available
+directly on the main launcher for any reward subset.
+
 ---
 
 ## 9. Launch interface and overrides
@@ -315,6 +324,7 @@ RESUME=1 bash scripts/launch_cifar_rerun.sh     # skip modes whose last.pt exist
 | `EVAL_STEPS_SDE` | 10 |
 | `LOGP_NORMALIZE` | `sum` (`mean` is opt-in, see §8b) |
 | `BASE_EVAL` | 1 (write `$OUT/base_eval.jsonl`) |
+| `SAVE_WEIGHTS` | 1 (0 = metrics-only: no checkpoints, evaluation skipped, see §8b) |
 | `DRL_CLIP` | empty (`None`) |
 | `DRY_RUN` / `RESUME` / `SKIP_DISC` / `SKIP_EVAL` / `FORCE` | 0 |
 | `PYTHON_CMD` | `uv run python` |

@@ -10,6 +10,8 @@ Example (static one-shot DRL, the old behaviour):
 
 Saves checkpoints as {"ema": state_dict, "model": state_dict, "step": int, "config": ...}
 compatible with scripts/eval_fm.py. Online DRL also saves the current discriminator to disc_last.pt.
+Pass --no-save_weights for a metrics-only run: train.jsonl is still written, but no policy or
+discriminator checkpoints are produced (so scripts/eval_fm.py has nothing to load).
 
 --per_step_backward (default) accumulates gradients one PPO step at a time instead of keeping all
 SDE-step activation graphs until one backward; same update, much lower peak memory. Each logged row
@@ -95,6 +97,8 @@ def main():
     ap.add_argument("--per_step_backward", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ema_decay", type=float, default=0.999)
     ap.add_argument("--save_every", type=int, default=100)
+    ap.add_argument("--save_weights", action=argparse.BooleanOptionalAction, default=True,
+                    help="save policy/discriminator checkpoints; --no-save_weights keeps only train.jsonl")
     ap.add_argument("--log_every", type=int, default=10)
     ap.add_argument("--out_dir", type=Path, default=Path("runs/cifar_grpo"))
     ap.add_argument("--device", default="cuda")
@@ -166,7 +170,7 @@ def main():
             print(json.dumps(row), flush=True)
             with open(log_path, "a") as f:
                 f.write(json.dumps(row) + "\n")
-        if it % args.save_every == 0 or it == args.iters:
+        if args.save_weights and (it % args.save_every == 0 or it == args.iters):
             save_ckpt(out_dir / f"ema_{it:07d}.pt", ema, net, it, config)
             save_ckpt(out_dir / "last.pt", ema, net, it, config)
             if online_drl:

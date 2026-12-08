@@ -11,7 +11,7 @@ for every reward. This makes the reported 200k deltas a diagnostic, not a fair G
 
 | ID | Task | Depends on | Status |
 |---|---|---|---|
-| T1 | Fix the eval-mode dropout bug in GRPO, expose logp normalization, add the base-200k SDE eval | — | [in progress] |
+| T1 | Fix the eval-mode dropout bug in GRPO, expose logp normalization, add the base-200k SDE eval and a DRL-only no-weights check | — | [in progress] |
 
 Potential overlap: none (single task). Shared infrastructure reused: `GRPOConfig` /
 `normalize_logp` in `src/drlft/grpo.py`, `scripts/eval_fm.py`, `scripts/launch_cifar_rerun.sh`.

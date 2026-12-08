@@ -12,6 +12,10 @@ DRL defaults to ``--drl_mode online``: the discriminator MLP is updated during G
 reward is the non-saturating ``log D``. Pass ``--drl_mode static`` for the old one-shot
 discriminator. ``--disc`` is required for static DRL and is an optional warm start for online DRL.
 
+``--no-save_weights`` is a metrics-only mode intended for quick fix checks: it forwards
+``--no-save_weights`` to training and disables evaluation, because there is no checkpoint to
+load. ``train.jsonl`` and ``night_summary.json`` are still written.
+
 Designed for a GPU box (Kaggle/Colab). On CPU it refuses to start unless --allow_cpu.
 
 Prerequisites (place in the repo root):
@@ -64,7 +68,7 @@ def preflight(args) -> None:
             raise SystemExit("CUDA is not available on this machine; use --allow_cpu only for a tiny smoke run, "
                              "not for the overnight experiment.")
     # Rough checkpoint footprint: 2 x 35.7M fp32 per file (ema + model).
-    n_saves = args.iters // max(args.save_every, 1) + 2
+    n_saves = args.iters // max(args.save_every, 1) + 2 if args.save_weights else 0
     need = n_saves * 2 * 35.7e6 * 4 / 1e9 * len(args.modes)
     have = free_gb(ROOT)
     print(f"disk: {have:.1f} GB free, estimated checkpoints ~{need:.1f} GB")
@@ -128,6 +132,8 @@ def main():
     ap.add_argument("--logp_normalize", choices=["sum", "mean"], default="sum")
     ap.add_argument("--per_step_backward", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--save_every", type=int, default=200)
+    ap.add_argument("--save_weights", action=argparse.BooleanOptionalAction, default=True,
+                    help="save checkpoints; --no-save_weights keeps only logs and forces --skip_eval")
     ap.add_argument("--log_every", type=int, default=10)
     ap.add_argument("--eval_n", type=int, default=10000)
     ap.add_argument("--eval_sampler_ode", choices=["dopri5", "ode"], default="dopri5",
@@ -144,6 +150,9 @@ def main():
         ap.error("--disc is required for --drl_mode static")
     if args.reward == "drl" and args.drl_kind is None:
         args.drl_kind = "nonsat" if args.drl_mode == "online" else "rkl"
+    if not args.save_weights and not args.skip_eval:
+        print("note: --no-save_weights disables evaluation (no checkpoint is written)", flush=True)
+        args.skip_eval = True
 
     preflight(args)
     out_root = ROOT / args.out_dir
@@ -168,6 +177,7 @@ def main():
                 "--logp_normalize", args.logp_normalize,
                 "--per_step_backward" if args.per_step_backward else "--no-per_step_backward",
                 "--save_every", str(args.save_every), "--log_every", str(args.log_every),
+                "--save_weights" if args.save_weights else "--no-save_weights",
                 "--out_dir", str(run_dir),
             ]
             if args.reward == "drl":

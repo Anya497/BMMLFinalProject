@@ -54,6 +54,8 @@ def test_cifar_grpo_argparse_smoke():
     assert "--drl_clip" in r.stdout
     assert "--disc_lr" in r.stdout
     assert "--disc_replay" in r.stdout
+    assert "--save_weights" in r.stdout
+    assert "--no-save_weights" in r.stdout
 
 
 def _load_script(name: str):
@@ -192,6 +194,58 @@ def test_launch_cifar_rerun_dry_run_writes_nothing(tmp_path: Path):
     assert f"--out {out}/base_eval.jsonl" in r.stdout
     assert "--sampler sde" in r.stdout
     assert "--sampler dopri5" in r.stdout
+
+
+def test_run_cifar_grpo_no_save_weights_skips_eval(tmp_path: Path):
+    out = tmp_path / "out"
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "drl", "--dry_run",
+           "--modes", "beta0", "--no-save_weights", "--out_dir", str(out)]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "note: --no-save_weights disables evaluation" in r.stdout
+    assert r.stdout.count("--no-save_weights") == 2  # the note plus the forwarded training flag
+    assert "scripts/eval_fm.py" not in r.stdout
+    assert not out.exists()
+
+
+def test_launch_cifar_drl_test_dry_run_writes_nothing(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_drl_test.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    disc = tmp_path / "missing_disc.pt"
+    env = os.environ | {"DRY_RUN": "1", "BASE": str(base), "OUT": str(out), "DISC": str(disc)}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not out.exists()
+    # Only DRL is run, all beta modes are kept, and no weights or evaluations are produced.
+    assert r.stdout.count("scripts/run_cifar_grpo.py") == 1
+    assert "--reward drl" in r.stdout
+    assert "--drl_mode online --drl_kind nonsat" in r.stdout
+    assert "--modes beta0 beta_static beta_iterative" in r.stdout
+    assert "--no-save_weights" in r.stdout
+    assert "--skip_eval" in r.stdout
+    assert "scripts/eval_fm.py" not in r.stdout
+    assert "--disc " not in r.stdout  # absent warm start is skipped instead of training one
+    assert "save_wts: 0" in r.stdout
+
+
+def test_launch_cifar_rerun_save_weights_zero_is_metrics_only(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "SAVE_WEIGHTS": "0"}
+    r = subprocess.run(["bash", str(root / "scripts" / "launch_cifar_rerun.sh")], cwd=root,
+                       env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("--no-save_weights") == 3
+    assert "scripts/eval_fm.py" not in r.stdout  # base eval is disabled too
+    assert not out.exists()
 
 
 def test_launch_cifar_rerun_can_skip_base_eval(tmp_path: Path):
