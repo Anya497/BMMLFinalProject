@@ -32,6 +32,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
+from drlft.reporting import configure_style, load_jsonl, save_figure  # noqa: E402
+
 REWARDS = ("mmd", "energy", "drl")
 MODES = ("beta0", "beta_static", "beta_iterative")
 SAMPLERS = ("sde", "dopri5")
@@ -112,13 +114,6 @@ class Run:
             if entry.get("mode") == self.mode and entry.get("sampler") == sampler:
                 return float(entry.get("eval_seconds", 0.0)) or None
         return None
-
-
-def load_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read a JSONL artifact; return an empty list when the file is absent."""
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def load_json(path: Path) -> dict[str, Any] | None:
@@ -336,24 +331,6 @@ def write_latex(path: Path, runs: list[Run]) -> None:
 
 
 # --------------------------------------------------------------------------- figures
-
-
-def configure_style() -> None:
-    plt.rcParams.update(
-        {
-            "font.family": "DejaVu Sans",
-            "font.size": 10,
-            "axes.grid": True,
-            "grid.alpha": 0.25,
-            "figure.dpi": 120,
-            "savefig.dpi": 160,
-        }
-    )
-
-
-def save_figure(fig: plt.Figure, path: Path) -> None:
-    fig.savefig(path, bbox_inches="tight")
-    plt.close(fig)
 
 
 def plot_eval_bars(runs: list[Run], sampler: str, figures_dir: Path, filename: str) -> None:
