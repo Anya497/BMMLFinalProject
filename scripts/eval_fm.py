@@ -1,9 +1,10 @@
 """Evaluate FM checkpoints: FID (Inception, vs train 50k), Precision/Recall (Inception, k=3, vs n random train
-images), FD_DINO (DINOv2-S, vs train 50k). Samples come from the deterministic Euler ODE sampler.
+images), FD_DINO (DINOv2-S, vs train 50k). Samples come from the deterministic Dormand-Prince ODE sampler by
+default (`--sampler dopri5`); `--sampler ode` selects fixed-step Euler and `--sampler sde` the Flow-GRPO policy.
 
 Needs cache/ from scripts/cache_features.py. Appends one JSON line per checkpoint to --out.
 
-Run: uv run python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0050000.pt [...] --n 10000 --steps 100
+Run: uv run python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0050000.pt [...] --n 10000
 """
 
 import argparse
@@ -71,7 +72,7 @@ class Evaluator:
 
 
 @torch.no_grad()
-def generate(net, n: int, steps: int, seed: int, bs: int = 500, sampler: str = "ode", sde_a: float = 0.7) -> torch.Tensor:
+def generate(net, n: int, steps: int, seed: int, bs: int = 500, sampler: str = "dopri5", sde_a: float = 0.7) -> torch.Tensor:
     """sampler='ode': deterministic Euler; 'dopri5': adaptive fp32 ODE (steps ignored, as in torchcfm's FID eval);
     'sde': the Flow-GRPO policy sampler (sde.sde_rollout), i.e. what GRPO trains."""
     g = torch.Generator(device="cuda").manual_seed(seed)
@@ -93,8 +94,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, nargs="+", required=True)
     ap.add_argument("--n", type=int, default=10000)
-    ap.add_argument("--steps", type=int, default=100, help="Euler steps of the eval ODE sampler")
-    ap.add_argument("--sampler", choices=["ode", "dopri5", "sde"], default="ode")
+    ap.add_argument("--steps", type=int, default=100, help="Euler steps (used only by --sampler ode; dopri5 is adaptive)")
+    ap.add_argument("--sampler", choices=["ode", "dopri5", "sde"], default="dopri5")
     ap.add_argument("--sde_a", type=float, default=0.7, help="noise level a of sigma_t = a sqrt((1-t)/t)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
