@@ -163,14 +163,22 @@ def test_report_bundle_is_reproducible_from_logs(tmp_path: Path) -> None:
         reader = csv.DictReader(handle)
         summary_rows = list(reader)
         assert "sampler" not in (reader.fieldnames or [])
-    # 2 completed rewards × 2 modes; SDE rows are ignored.
-    assert len(summary_rows) == 4
-    assert all(row["reward"] in {"mmd", "drl"} for row in summary_rows)
+    # 2 completed rewards × 2 modes + the base row; SDE rows are ignored.
+    assert len(summary_rows) == 5
+    assert {row["reward"] for row in summary_rows} == {"mmd", "drl", "base"}
 
     with (out_dir / "tables" / "deltas.csv").open(encoding="utf-8", newline="") as handle:
         delta_rows = list(csv.DictReader(handle))
     # 2 rewards × 4 metrics.
     assert len(delta_rows) == 8
+
+    with (out_dir / "tables" / "timing.csv").open(encoding="utf-8", newline="") as handle:
+        timing_rows = list(csv.DictReader(handle))
+    # 2 completed rewards × 2 modes + the base row.
+    assert len(timing_rows) == 5
+    base_timing = next(row for row in timing_rows if row["reward"] == "base")
+    assert base_timing["train_s"] == ""
+    assert base_timing["dopri5_eval_s"] == "90.0"
 
     with (out_dir / "tables" / "base_eval.csv").open(encoding="utf-8", newline="") as handle:
         base_rows = list(csv.DictReader(handle))

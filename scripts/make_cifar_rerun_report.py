@@ -198,6 +198,14 @@ def fmt_hours(value: float | None) -> str:
     return "—" if value is None else f"{value / 3600.0:.2f}"
 
 
+def row_reward_label(reward: str) -> str:
+    return "Base FM 200k" if reward == "base" else REWARD_LABELS[reward]
+
+
+def row_mode_label(mode: str) -> str:
+    return "—" if mode == "base_200k" else MODE_LABELS[mode]
+
+
 def fmt_metric(key: str, value: float) -> str:
     return fmt_rate(value) if key in ("precision", "recall") else fmt_fid(value)
 
@@ -240,7 +248,7 @@ BASE_COMPARISON_COLUMNS = (
 )
 
 
-def build_summary(runs: list[Run]) -> list[dict[str, Any]]:
+def build_summary(runs: list[Run], base: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for run in runs:
         row = run.evals.get(SAMPLER)
@@ -259,6 +267,22 @@ def build_summary(runs: list[Run]) -> list[dict[str, Any]]:
                 "recall": row.get("recall"),
                 "t_gen_s": row.get("t_gen"),
                 "t_total_s": row.get("t_total"),
+            }
+        )
+    if base is not None:
+        rows.append(
+            {
+                "reward": "base",
+                "mode": "base_200k",
+                "n": base.get("n"),
+                "step": base.get("step"),
+                "seed": base.get("seed"),
+                "fid": base.get("fid"),
+                "fd_dino": base.get("fd_dino"),
+                "precision": base.get("precision"),
+                "recall": base.get("recall"),
+                "t_gen_s": base.get("t_gen"),
+                "t_total_s": base.get("t_total"),
             }
         )
     return rows
@@ -305,7 +329,7 @@ def build_deltas(runs: list[Run]) -> list[dict[str, Any]]:
     return rows
 
 
-def build_timing(runs: list[Run]) -> list[dict[str, Any]]:
+def build_timing(runs: list[Run], base: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for run in runs:
         train_s = run.train_seconds()
@@ -318,6 +342,17 @@ def build_timing(runs: list[Run]) -> list[dict[str, Any]]:
                 "train_s": train_s,
                 "dopri5_eval_s": dopri_s,
                 "total_s": total or None,
+            }
+        )
+    if base is not None:
+        eval_s = float(base["t_total"]) if "t_total" in base else None
+        rows.append(
+            {
+                "reward": "base",
+                "mode": "base_200k",
+                "train_s": None,
+                "dopri5_eval_s": eval_s,
+                "total_s": eval_s,
             }
         )
     return rows
@@ -582,7 +617,7 @@ def plot_precision_recall(
 def plot_training_time(timing: list[dict[str, Any]], figures_dir: Path) -> None:
     if not timing:
         return
-    labels = [f"{REWARD_LABELS[row['reward']]}\n{MODE_LABELS[row['mode']]}" for row in timing]
+    labels = [f"{row_reward_label(row['reward'])}\n{row_mode_label(row['mode'])}" for row in timing]
     x = list(range(len(timing)))
     train = [(row["train_s"] or 0.0) / 3600.0 for row in timing]
     dopri = [(row["dopri5_eval_s"] or 0.0) / 3600.0 for row in timing]
@@ -700,7 +735,7 @@ def _timing_table(timing: list[dict[str, Any]]) -> list[str]:
     ]
     for row in timing:
         rows.append(
-            f"| {REWARD_LABELS[row['reward']]} | {MODE_LABELS[row['mode']]} | "
+            f"| {row_reward_label(row['reward'])} | {row_mode_label(row['mode'])} | "
             f"{fmt_hours(row['train_s'])} | {fmt_hours(row['dopri5_eval_s'])} | "
             f"{fmt_hours(row['total_s'])} |"
         )
@@ -949,9 +984,9 @@ def generate(
     figures_dir.mkdir(parents=True, exist_ok=True)
     tables_dir.mkdir(parents=True, exist_ok=True)
 
-    summary_rows = build_summary(runs)
+    summary_rows = build_summary(runs, base)
     deltas = build_deltas(runs)
-    timing = build_timing(runs)
+    timing = build_timing(runs, base)
     base_comparison = build_base_comparison(base, runs)
 
     table_names = ["summary.csv", "deltas.csv", "timing.csv", "summary.tex"]
