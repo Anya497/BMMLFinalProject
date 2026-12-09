@@ -21,7 +21,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export REWARDS="${REWARDS:-drl}"
-export MODES="${MODES:-beta0 beta_static beta_iterative}"
+export MODES="${MODES:-beta0 beta_static}"
 export OUT="${OUT:-runs/cifar_drl_fix_test}"
 export SAVE_WEIGHTS=0
 
