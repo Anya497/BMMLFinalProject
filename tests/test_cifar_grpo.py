@@ -221,11 +221,11 @@ def test_launch_cifar_drl_test_dry_run_writes_nothing(tmp_path: Path):
     r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
     assert not out.exists()
-    # Only DRL is run, all beta modes are kept, and no weights or evaluations are produced.
+    # Only DRL is run, with the two completed beta modes, and no weights or evaluations.
     assert r.stdout.count("scripts/run_cifar_grpo.py") == 1
     assert "--reward drl" in r.stdout
     assert "--drl_mode online --drl_kind nonsat" in r.stdout
-    assert "--modes beta0 beta_static beta_iterative" in r.stdout
+    assert "--modes beta0 beta_static" in r.stdout
     assert "--no-save_weights" in r.stdout
     assert "--skip_eval" in r.stdout
     assert "scripts/eval_fm.py" not in r.stdout
@@ -246,6 +246,33 @@ def test_launch_cifar_rerun_save_weights_zero_is_metrics_only(tmp_path: Path):
     assert r.stdout.count("--no-save_weights") == 3
     assert "scripts/eval_fm.py" not in r.stdout  # base eval is disabled too
     assert not out.exists()
+
+
+def test_eval_cifar_curve_dry_run_and_truncation_guard(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "eval_cifar_curve.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+    run_dir = tmp_path / "beta0"
+    run_dir.mkdir()
+    for step in (200, 400):
+        (run_dir / f"ema_{step:07d}.pt").write_bytes(b"stub")
+    out = run_dir / "eval_curve.jsonl"
+    env = os.environ | {"DRY_RUN": "1"}
+    r = subprocess.run(["bash", str(script), str(run_dir)], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not out.exists()
+    assert "checkpoint looks truncated" in r.stderr
+    assert "--sampler sde" in r.stdout
+    assert "--sampler dopri5" in r.stdout
+    assert "ema_0000200.pt" in r.stdout and "ema_0000400.pt" in r.stdout
+
+    # A real run refuses truncated checkpoints before spending GPU time.
+    r = subprocess.run(["bash", str(script), str(run_dir)], cwd=root, env=os.environ,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1
+    assert "checkpoint looks truncated" in r.stderr
 
 
 def test_launch_cifar_rerun_can_skip_base_eval(tmp_path: Path):

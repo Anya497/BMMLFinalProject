@@ -24,6 +24,8 @@ DINOv2 weights are fetched by `torch.hub` from `dl.fbaipublicfiles.com`. If that
 - `scripts/run_cifar_grpo.py` — chains CIFAR β=0/β>0 GRPO runs for one reward and evaluates them (GPU overnight)
 - `scripts/launch_cifar_rerun.sh` — full CIFAR grid on `ema_0200000.pt`: 3 rewards × 3 β modes
 - `scripts/launch_cifar_drl_test.sh` — DRL-only fix check on `ema_0200000.pt`; logs metrics, saves no weights
+- `scripts/eval_cifar_curve.sh` — FID-vs-iteration curve over all EMA checkpoints of one GRPO run
+- `scripts/make_eval_curve_report.py` — table/plot for that curve (optionally vs the base eval)
 - `GRPO_RUN_PARAMS.md` — frozen manifest of every model, reward, hyperparameter and eval setting for that re-run
 
 ## GRPO fine-tuning
@@ -75,9 +77,22 @@ of each `train.jsonl`.
 
 For a quick DRL-only check of the eval-mode dropout fix, use
 `bash scripts/launch_cifar_drl_test.sh` (e.g. `ITERS=200 bash scripts/launch_cifar_drl_test.sh`).
-It is a preset over the same launcher with `REWARDS=drl SAVE_WEIGHTS=0`: `train.jsonl` is written,
-but no policy/discriminator checkpoints are produced and FID evaluation is skipped. Iteration 1
-should now show `mean_abs_log_ratio ≈ 0` and `clip_frac ≈ 0` because the policy stays in eval mode.
+It is a preset over the same launcher with `REWARDS=drl MODES="beta0 beta_static" SAVE_WEIGHTS=0`:
+`train.jsonl` is written, but no policy/discriminator checkpoints are produced and FID evaluation
+is skipped. Iteration 1 should now show `mean_abs_log_ratio ≈ 0` and `clip_frac ≈ 0` because the
+policy stays in eval mode.
+
+FID can improve early and then degrade (reward hacking / distribution shift), so compare
+checkpoints, not only the final one. `scripts/eval_cifar_curve.sh` evaluates every `ema_*.pt` in a
+run directory with the same SDE/`dopri5` protocol; `scripts/make_eval_curve_report.py` turns the
+result into a best-checkpoint table and plot:
+
+```bash
+bash scripts/eval_cifar_curve.sh runs/cifar_drl_fix_test_eval/drl/beta0
+uv run python scripts/make_eval_curve_report.py \
+    --curve runs/cifar_drl_fix_test_eval/drl/beta0/eval_curve.jsonl \
+    --base runs/cifar_drl_fix_test_eval/base_eval.jsonl
+```
 
 Conventions: time $t=0$ is noise, $t=1$ is data; velocity nets are called as `net(t, x)`; images are in $[-1, 1]$.
 

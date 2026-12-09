@@ -292,12 +292,32 @@ were previously not comparable to the per-mode `eval.jsonl` SDE rows.
 
 ### DRL-only fix check without weights
 
-`scripts/launch_cifar_drl_test.sh` is a preset over the launcher (`REWARDS=drl`, `SAVE_WEIGHTS=0`).
-It writes `train.jsonl` and `night_summary.json` only: no policy or discriminator checkpoints, and
-no evaluation (there is nothing for `eval_fm.py` to load). Use it to verify the dropout fix before
-committing GPU time to a full weighted grid. Iteration 1 should have `mean_abs_log_ratio ~= 0` and
-`clip_frac ~= 0`; the pre-fix values were ~2.33 and ~0.74. `SAVE_WEIGHTS=0` is also available
-directly on the main launcher for any reward subset.
+`scripts/launch_cifar_drl_test.sh` is a preset over the launcher (`REWARDS=drl`,
+`MODES="beta0 beta_static"`, `SAVE_WEIGHTS=0`). It writes `train.jsonl` and `night_summary.json`
+only: no policy or discriminator checkpoints, and no evaluation (there is nothing for `eval_fm.py`
+to load). Use it to verify the dropout fix before committing GPU time to a full weighted grid.
+Iteration 1 should have `mean_abs_log_ratio ~= 0` and `clip_frac ~= 0`; the pre-fix values were
+~2.33 and ~0.74. `SAVE_WEIGHTS=0` is also available directly on the main launcher for any reward
+subset.
+
+### Early-stopping and learning-rate checks
+
+FID can peak before the final iteration (the reported Energy step-600 result is an example). Use
+the EMA checkpoints that `--save_every` writes:
+
+```bash
+bash scripts/eval_cifar_curve.sh runs/cifar_drl_fix_test_eval/drl/beta0
+uv run python scripts/make_eval_curve_report.py \
+  --curve runs/cifar_drl_fix_test_eval/drl/beta0/eval_curve.jsonl \
+  --base runs/cifar_drl_fix_test_eval/base_eval.jsonl
+```
+
+The script evaluates every `ema_*.pt` with SDE-10/`a=0.3` and `dopri5`, refuses obviously truncated
+checkpoints, and writes `eval_curve.jsonl` next to them. Compare **best-checkpoint** FID, not only
+the step-1000 row, when comparing learning rates. At `lr=1e-6` the fixed DRL run had iter-1
+`mean|log rho| ~= 0.03` and `clip_frac ~= 0.036`; the per-iteration drift grows roughly linearly
+with `lr`, while KL grows roughly quadratically, so `2e-6`/`5e-6` mainly move the FID peak earlier
+and make `beta_static`'s KL term stronger.
 
 ---
 
