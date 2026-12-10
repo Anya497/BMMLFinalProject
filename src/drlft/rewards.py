@@ -370,7 +370,8 @@ def make_cifar_reward(kind: str, device: str = "cuda", disc_path=None, cache_dir
     defaults to the non-saturating reward ``log D``. ``disc_path`` is required for static DRL and is an
     optional warm start for online DRL.
     kind='mmd' / 'energy': batch rewards against cached train DINOv2 features (Energy uses k=-||z-z'||).
-    Extra kwargs go to the MMD/Energy reward class (e.g. n_ref, scales).
+    Extra kwargs go to the MMD/Energy reward class (e.g. n_ref, scales, kernel, kernel_beta,
+    kernel_alpha, kernel_p for the selectable MMD radial kernel).
     """
     from pathlib import Path
 

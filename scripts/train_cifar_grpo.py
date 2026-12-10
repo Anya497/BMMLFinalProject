@@ -28,7 +28,7 @@ import torch
 
 from drlft.grpo import GRPOConfig, GRPOTrainer, refresh_anchor
 from drlft.models import load_cifar_ema, make_cifar_unet
-from drlft.rewards import make_cifar_reward
+from drlft.rewards import MMD_KERNELS, make_cifar_reward
 
 
 def make_ema(net: torch.nn.Module) -> dict[str, torch.Tensor]:
@@ -79,6 +79,16 @@ def main():
     ap.add_argument("--disc_depth", type=int, default=3)
     ap.add_argument("--disc_dropout", type=float, default=0.1)
     ap.add_argument("--cache_dir", default="cache")
+    ap.add_argument("--mmd_kernel", choices=list(MMD_KERNELS), default="rbf",
+                    help="MMD radial kernel; heavy-tailed variants keep reward signal for far features")
+    ap.add_argument("--mmd_scales", nargs="+", type=float, default=[0.5, 1.0, 2.0],
+                    help="MMD multi-kernel length multipliers")
+    ap.add_argument("--mmd_bandwidth", type=float, default=None,
+                    help="MMD kernel length; default = median pairwise reference distance")
+    ap.add_argument("--mmd_n_ref", type=int, default=5000, help="MMD reference subsample per call")
+    ap.add_argument("--mmd_beta", type=float, default=0.5, help="IMQ tail exponent beta > 0")
+    ap.add_argument("--mmd_alpha", type=float, default=1.0, help="RQ scale-mixture shape alpha > 0")
+    ap.add_argument("--mmd_p", type=int, choices=[1, 2], default=2, help="Laplacian pairwise norm p")
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--n_steps", type=int, default=10)
@@ -133,6 +143,13 @@ def main():
             disc_replay=args.disc_replay, disc_weight_decay=args.disc_wd,
             disc_hidden=args.disc_hidden, disc_depth=args.disc_depth, disc_dropout=args.disc_dropout,
             seed=args.seed,
+        )
+    elif args.reward == "mmd":
+        reward_fn = make_cifar_reward(
+            "mmd", device=device, cache_dir=args.cache_dir,
+            n_ref=args.mmd_n_ref, bandwidth=args.mmd_bandwidth, scales=tuple(args.mmd_scales),
+            kernel=args.mmd_kernel, kernel_beta=args.mmd_beta, kernel_alpha=args.mmd_alpha,
+            kernel_p=args.mmd_p,
         )
     else:
         reward_fn = make_cifar_reward(args.reward, device=device, cache_dir=args.cache_dir)
