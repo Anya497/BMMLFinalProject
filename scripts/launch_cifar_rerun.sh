@@ -3,9 +3,16 @@
 #
 # Grid: 3 rewards x 3 beta modes = 9 training runs.
 #   drl    : online/updatable discriminator + non-saturating log D reward
-#   mmd    : RBF-kernel MMD
+#   mmd    : MMD with a selectable radial kernel (RBF by default)
 #   energy : MMD with the -||z-z'|| kernel (reported as MMD+MSE)
 #   modes  : beta0, beta_static, beta_iterative
+#
+# MMD kernels: set MMD_KERNELS to run several kernels as separate experiments, e.g.
+#   MMD_KERNELS="rbf imq rq laplacian matern32 matern52" bash scripts/launch_cifar_rerun.sh
+# The RBF run stays at $OUT/mmd; other kernels go to $OUT/mmd_<kernel>.
+# Kernel shape overrides: MMD_SCALES ("0.5 1.0 2.0"), MMD_BANDWIDTH, MMD_N_REF, MMD_BETA (IMQ),
+# MMD_ALPHA (RQ), MMD_P (Laplacian norm 1 or 2). The defaults reproduce the old RBF reward.
+# scripts/launch_cifar_kernels.sh is a preset that runs the full kernel comparison.
 #
 # The discriminator is warmed up offline on the new base (same code as before), then keeps
 # updating during GRPO. DINOv2 stays frozen throughout.
@@ -17,8 +24,9 @@
 #   MODES="beta0 beta_static" bash scripts/launch_cifar_rerun.sh
 #   OUT=runs/other bash scripts/launch_cifar_rerun.sh
 #
-# Env overrides: BASE, OUT, DISC, MODES, REWARDS, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE, DRL_CLIP,
-#                DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE, PYTHON_CMD.
+# Env overrides: BASE, OUT, DISC, MODES, REWARDS, MMD_KERNELS, MMD_SCALES, MMD_BANDWIDTH,
+#                MMD_N_REF, MMD_BETA, MMD_ALPHA, MMD_P, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE,
+#                DRL_CLIP, DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE, PYTHON_CMD.
 
 set -euo pipefail
 
@@ -30,6 +38,13 @@ OUT="${OUT:-runs/cifar_grpo_200k_rerun}"
 DISC="${DISC:-checkpoints/disc/base200k.pt}"
 MODES="${MODES:-beta0 beta_static beta_iterative}"
 REWARDS="${REWARDS:-drl mmd energy}"
+MMD_KERNELS="${MMD_KERNELS:-rbf}"
+MMD_SCALES="${MMD_SCALES:-}"
+MMD_BANDWIDTH="${MMD_BANDWIDTH:-}"
+MMD_N_REF="${MMD_N_REF:-}"
+MMD_BETA="${MMD_BETA:-}"
+MMD_ALPHA="${MMD_ALPHA:-}"
+MMD_P="${MMD_P:-}"
 BATCH="${BATCH:-64}"
 ITERS="${ITERS:-1000}"
 EVAL_N="${EVAL_N:-10000}"
@@ -59,6 +74,7 @@ echo "base:     $BASE"
 echo "disc:     $DISC"
 echo "out:      $OUT"
 echo "rewards:  $REWARDS"
+echo "kernels:  $MMD_KERNELS"
 echo "modes:    $MODES"
 echo "batch:    $BATCH"
 echo "iters:    $ITERS"
@@ -103,9 +119,10 @@ if [[ "$SKIP_DISC" != "1" && " $REWARDS " == *" drl "* ]]; then
   fi
 fi
 
-for reward in $REWARDS; do
-  cmd=("${PY[@]}" scripts/run_cifar_grpo.py
-       --base "$BASE" --out_dir "$OUT/$reward"
+run_reward() {
+  local reward="$1" kernel="$2" out_dir="$3"
+  local cmd=("${PY[@]}" scripts/run_cifar_grpo.py
+       --base "$BASE" --out_dir "$out_dir"
        --reward "$reward" --modes $MODES
        --batch "$BATCH" --iters "$ITERS" --eval_n "$EVAL_N"
        --eval_sampler_ode "$EVAL_SAMPLER_ODE")
@@ -118,6 +135,19 @@ for reward in $REWARDS; do
       cmd+=(--disc "$DISC")
     fi
   fi
+  if [[ "$reward" == "mmd" ]]; then
+    cmd+=(--mmd_kernel "$kernel")
+    if [[ -n "$MMD_SCALES" ]]; then
+      # Deliberate word splitting: MMD_SCALES is a space-separated list for --mmd_scales.
+      # shellcheck disable=SC2206
+      cmd+=(--mmd_scales $MMD_SCALES)
+    fi
+    if [[ -n "$MMD_BANDWIDTH" ]]; then cmd+=(--mmd_bandwidth "$MMD_BANDWIDTH"); fi
+    if [[ -n "$MMD_N_REF" ]]; then cmd+=(--mmd_n_ref "$MMD_N_REF"); fi
+    if [[ -n "$MMD_BETA" ]]; then cmd+=(--mmd_beta "$MMD_BETA"); fi
+    if [[ -n "$MMD_ALPHA" ]]; then cmd+=(--mmd_alpha "$MMD_ALPHA"); fi
+    if [[ -n "$MMD_P" ]]; then cmd+=(--mmd_p "$MMD_P"); fi
+  fi
   if [[ "$RESUME" == "1" ]]; then
     cmd+=(--resume)
   fi
@@ -125,6 +155,20 @@ for reward in $REWARDS; do
     cmd+=(--skip_eval)
   fi
   run "${cmd[@]}"
+}
+
+for reward in $REWARDS; do
+  if [[ "$reward" == "mmd" ]]; then
+    for kernel in $MMD_KERNELS; do
+      if [[ "$kernel" == "rbf" ]]; then
+        run_reward mmd "$kernel" "$OUT/mmd"
+      else
+        run_reward mmd "$kernel" "$OUT/mmd_$kernel"
+      fi
+    done
+  else
+    run_reward "$reward" "" "$OUT/$reward"
+  fi
 done
 
 if [[ "$DRY_RUN" != "1" ]]; then

@@ -212,3 +212,44 @@ def test_launch_cifar_rerun_dry_run_writes_nothing(tmp_path: Path):
         assert f"--out_dir {out}/{reward}" in r.stdout
     assert "--drl_mode online --drl_kind nonsat" in r.stdout
     assert "--modes beta0 beta_static beta_iterative" in r.stdout
+
+
+def test_launch_cifar_rerun_runs_one_mmd_experiment_per_kernel(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_rerun.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "REWARDS": "mmd", "MMD_KERNELS": "rbf imq", "MMD_P": "1", "MODES": "beta0"}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("scripts/run_cifar_grpo.py") == 2
+    assert f"--out_dir {out}/mmd --reward mmd" in r.stdout
+    assert f"--out_dir {out}/mmd_imq --reward mmd" in r.stdout
+    assert "--mmd_kernel rbf" in r.stdout
+    assert "--mmd_kernel imq" in r.stdout
+    assert "--mmd_p 1" in r.stdout
+    assert not out.exists()
+
+
+def test_launch_cifar_kernels_preset_dry_run(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_kernels.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "MMD_KERNELS": "rbf imq", "MODES": "beta0"}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("scripts/run_cifar_grpo.py") == 2
+    for sub in (f"{out}/mmd", f"{out}/mmd_imq"):
+        assert f"--out_dir {sub} --reward mmd" in r.stdout
+    assert "--mmd_kernel imq" in r.stdout
+    assert "--modes beta0" in r.stdout
+    assert not out.exists()
