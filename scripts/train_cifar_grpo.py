@@ -44,10 +44,16 @@ def update_ema(ema: dict[str, torch.Tensor], net: torch.nn.Module, decay: float)
             ema[k].copy_(v)
 
 
-def save_ckpt(path: Path, ema: dict[str, torch.Tensor], net: torch.nn.Module, step: int, config: dict) -> None:
+def save_ckpt(path: Path, ema: dict[str, torch.Tensor], net: torch.nn.Module, step: int, config: dict,
+              opt: torch.optim.Optimizer | None = None) -> None:
+    """Write to a temp file and rename, so an interrupted save never leaves a truncated checkpoint."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"ema": ema, "model": {k: v.detach().cpu() for k, v in net.state_dict().items()},
-                "step": step, "config": config}, path)
+    st = {"ema": ema, "model": {k: v.detach().cpu() for k, v in net.state_dict().items()}, "step": step, "config": config}
+    if opt is not None:
+        st["opt"] = opt.state_dict()
+    tmp = path.with_suffix(".tmp")
+    torch.save(st, tmp)
+    tmp.replace(path)
 
 
 def save_disc(path: Path, reward_fn) -> None:
@@ -78,6 +84,8 @@ def main():
     ap.add_argument("--disc_hidden", type=int, default=512)
     ap.add_argument("--disc_depth", type=int, default=3)
     ap.add_argument("--disc_dropout", type=float, default=0.1)
+    ap.add_argument("--mmd_scales", type=float, nargs="+", default=None,
+                    help="RBF bandwidth multipliers of the median distance h (MMD reward); default 0.5 1 2")
     ap.add_argument("--cache_dir", default="cache")
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=64)
@@ -94,7 +102,11 @@ def main():
     # Equivalent math, but one activation graph at a time; keeps CIFAR batch 64 within a normal GPU.
     ap.add_argument("--per_step_backward", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ema_decay", type=float, default=0.999)
-    ap.add_argument("--save_every", type=int, default=100)
+    ap.add_argument("--save_every", type=int, default=100, help="keep an ema_<iter>.pt snapshot every N iterations")
+    ap.add_argument("--last_every", type=int, default=None,
+                    help="refresh last.pt (with optimizer state) every N iterations; default = save_every")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue from out_dir/last.pt (policy, EMA, optimizer, iteration) if it exists")
     ap.add_argument("--log_every", type=int, default=10)
     ap.add_argument("--out_dir", type=Path, default=Path("runs/cifar_grpo"))
     ap.add_argument("--device", default="cuda")
@@ -135,7 +147,8 @@ def main():
             seed=args.seed,
         )
     else:
-        reward_fn = make_cifar_reward(args.reward, device=device, cache_dir=args.cache_dir)
+        extra = {"scales": args.mmd_scales} if args.reward == "mmd" and args.mmd_scales else {}
+        reward_fn = make_cifar_reward(args.reward, device=device, cache_dir=args.cache_dir, **extra)
     online_drl = args.reward == "drl" and args.drl_mode == "online"
 
     cfg = GRPOConfig(n_steps=args.n_steps, sigma_a=args.sigma_a, ppo_epochs=args.ppo_epochs,
@@ -145,9 +158,28 @@ def main():
     trainer = GRPOTrainer(net, reward_fn=reward_fn, shape=(3, 32, 32), net_ref=net_ref, config=cfg)
 
     ema = make_ema(net)
+    start = 1
+    last_path = out_dir / "last.pt"
+    if args.resume and last_path.exists():
+        st = torch.load(last_path, map_location=device, weights_only=False)
+        net.load_state_dict(st["model"])
+        ema = {k: v.to(device) for k, v in st["ema"].items()}
+        if "opt" in st:
+            trainer.opt.load_state_dict(st["opt"])
+        else:
+            print("warning: last.pt has no optimizer state, AdamW moments restart from zero", flush=True)
+        start = st["step"] + 1
+        torch.manual_seed(args.seed + start)  # fresh rollout noise, not a replay of iterations 1..
+        print(f"resumed from {last_path} at iteration {st['step']}", flush=True)
+        log_file = out_dir / "train.jsonl"
+        if log_file.exists():  # drop rows logged after the checkpoint, they are recomputed
+            rows = [r for r in log_file.read_text().splitlines() if r and json.loads(r)["iter"] <= st["step"]]
+            log_file.write_text("".join(r + "\n" for r in rows))
+        del st
+    last_every = args.last_every or args.save_every
     log_path = out_dir / "train.jsonl"
     t0 = time.time()
-    for it in range(1, args.iters + 1):
+    for it in range(start, args.iters + 1):
         m = trainer.train_step(args.batch)
         if online_drl:
             m.update(reward_fn.reward.last_stats)
@@ -166,7 +198,8 @@ def main():
                 f.write(json.dumps(row) + "\n")
         if it % args.save_every == 0 or it == args.iters:
             save_ckpt(out_dir / f"ema_{it:07d}.pt", ema, net, it, config)
-            save_ckpt(out_dir / "last.pt", ema, net, it, config)
+        if it % last_every == 0 or it % args.save_every == 0 or it == args.iters:
+            save_ckpt(last_path, ema, net, it, config, opt=trainer.opt)
             if online_drl:
                 save_disc(out_dir / "disc_last.pt", reward_fn)
 
