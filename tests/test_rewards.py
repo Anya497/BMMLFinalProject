@@ -2,15 +2,18 @@
 
 import copy
 
+import pytest
 import torch
 
 from drlft.rewards import (
+    MMD_KERNELS,
     Discriminator,
     DiscriminatorReward,
     EnergyReward,
     MMDReward,
     OnlineDiscriminatorReward,
     OnlineFeatureReward,
+    RadialKernel,
     train_discriminator,
 )
 
@@ -44,6 +47,63 @@ def test_mmd_repulsion_rewards_spreading():
     collapsed = 0.05 * torch.randn(256, 2)
     spread = torch.randn(256, 2)
     assert rew(collapsed).mean() < rew(spread).mean()
+
+
+def _kernel_at(kind: str, d: float, **kwargs) -> float:
+    a, b = torch.zeros(1, 1), torch.tensor([[float(d)]])
+    return RadialKernel(kind, length=1.0, scales=(1.0,), **kwargs)(a, b).item()
+
+
+def test_radial_kernels_normalized_symmetric_and_positive():
+    torch.manual_seed(0)
+    x, y = torch.randn(12, 3), torch.randn(9, 3)
+    for kind in MMD_KERNELS:
+        kernel = RadialKernel(kind, length=0.7, scales=(0.5, 1.0, 2.0))
+        kxy = kernel(x, y)
+        assert kxy.shape == (12, 9)
+        assert torch.allclose(kxy, kernel(y, x).T, atol=1e-6)
+        assert torch.allclose(kernel(x, x).diagonal(), torch.ones(12), atol=1e-6)
+        assert (kxy > 0).all()
+
+
+def test_heavy_tailed_kernels_decay_slower_than_rbf():
+    """Far samples keep polynomial/exponential signal instead of the vanishing Gaussian tail."""
+    rbf = _kernel_at("rbf", 5.0)
+    for kind in ("imq", "rq", "laplacian", "matern12", "matern32", "matern52"):
+        assert _kernel_at(kind, 5.0) > 10 * rbf
+    # Smaller IMQ beta means heavier polynomial tails.
+    assert _kernel_at("imq", 5.0, beta=0.25) > _kernel_at("imq", 5.0, beta=0.5)
+
+
+def test_matern12_equals_laplacian_p2():
+    torch.manual_seed(0)
+    x, y = torch.randn(8, 2), torch.randn(7, 2)
+    assert torch.allclose(RadialKernel("matern12", 1.3)(x, y),
+                          RadialKernel("laplacian", 1.3, p=2)(x, y), atol=1e-6)
+    # The L1 Laplacian is a different kernel.
+    assert not torch.allclose(RadialKernel("laplacian", 1.3, p=1)(x, y),
+                              RadialKernel("laplacian", 1.3, p=2)(x, y))
+
+
+@pytest.mark.parametrize("kind", MMD_KERNELS)
+def test_mmd_kernel_variants_point_towards_q(kind):
+    torch.manual_seed(0)
+    ref = torch.randn(4000, 2)  # q = N(0, I)
+    z = torch.randn(256, 2) + torch.tensor([2.0, 0.0])  # p shifted along x
+    r = MMDReward(ref, n_ref=2000, kernel=kind)(z)
+    assert r.shape == (256,)
+    assert _corr(r, -z[:, 0]) > 0.5  # samples closer to q get more reward
+
+
+def test_unknown_mmd_kernel_and_bad_params_raise():
+    with pytest.raises(ValueError):
+        RadialKernel("bogus")
+    with pytest.raises(ValueError):
+        RadialKernel("imq", beta=0.0)
+    with pytest.raises(ValueError):
+        RadialKernel("laplacian", p=3)
+    with pytest.raises(ValueError):
+        MMDReward(torch.randn(10, 2), kernel="bogus")
 
 
 def test_discriminator_recovers_log_ratio():

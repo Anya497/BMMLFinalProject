@@ -6,6 +6,8 @@ GRPO is zeroth order and does not need grad_x r.
 
 - MMDReward: unbiased U-statistic  r_i = mean_j k(z_i, y_j) - 1/(B-1) sum_{j != i} k(z_i, z_j)
   (attraction to reference set y ~ q, repulsion within the batch, which is the batch estimate of p).
+  The kernel is selectable: RBF (default, light Gaussian tails), IMQ / RQ (polynomial tails), or
+  Laplacian / Matern nu=1/2, 3/2, 5/2 (slower exponential tails); see ``RadialKernel``.
 - EnergyReward: the MMD reward with k(z, z') = -||z - z'||, no bandwidth.
 - DiscriminatorReward: static logit s_psi(z) ~ log q(z) / p_ref(z) (one-shot DRL), or JS / nonsat / chi^2 variants.
 - OnlineDiscriminatorReward: the same discriminator, but its MLP is updated during GRPO on real vs current
@@ -32,25 +34,96 @@ def median_pairwise_distance(z: torch.Tensor, max_n: int = 4000) -> float:
     return d[torch.triu(torch.ones_like(d, dtype=torch.bool), diagonal=1)].median().item()
 
 
+MMD_KERNELS = ("rbf", "imq", "rq", "laplacian", "matern12", "matern32", "matern52")
+
+
+class RadialKernel:
+    """Multi-scale radial kernel used by ``MMDReward``.
+
+    Every variant is normalized to ``k(x, x) = 1`` and shares the multi-scale rule ``L = s * length``
+    for each multiplier ``s`` in ``scales``; the result is the mean kernel over scales. Distance is the
+    Euclidean norm except for ``laplacian``, which uses the pairwise ``p``-norm.
+
+    kind:
+      rbf       ``exp(-d^2 / (2 L^2))`` -- Gaussian, light tails (the historical default).
+      imq       ``(1 + d^2 / (2 L^2))^(-beta)`` -- inverse multiquadric, polynomial tails.
+      rq        ``(1 + d^2 / (2 alpha L^2))^(-alpha)`` -- rational quadratic, a scale mixture of RBFs.
+      laplacian ``exp(-d_p / L)`` -- ``p=2`` is the Matérn nu=1/2 kernel; ``p=1`` is the L1 version.
+      matern12  ``exp(-r)`` with ``r = d / L``.
+      matern32  ``(1 + sqrt(3) r) exp(-sqrt(3) r)``.
+      matern52  ``(1 + sqrt(5) r + 5 r^2 / 3) exp(-sqrt(5) r)``.
+
+    IMQ/RQ keep polynomial reward signal for far samples (beta/alpha smaller = heavier tails);
+    Laplacian/Matérn decay slower than RBF, so MMD reacts more to sharp or high-frequency structure.
+    """
+
+    def __init__(self, kind: str = "rbf", length: float = 1.0,
+                 scales: Sequence[float] = (0.5, 1.0, 2.0),
+                 beta: float = 0.5, alpha: float = 1.0, p: int = 2):
+        if kind not in MMD_KERNELS:
+            raise ValueError(f"unknown MMD kernel: {kind!r}; choose from {MMD_KERNELS}")
+        if length <= 0:
+            raise ValueError("kernel length must be > 0")
+        scales = tuple(float(s) for s in scales)
+        if not scales or any(s <= 0 for s in scales):
+            raise ValueError("scales must be a non-empty sequence of positive numbers")
+        if beta <= 0:
+            raise ValueError("beta must be > 0")
+        if alpha <= 0:
+            raise ValueError("alpha must be > 0")
+        if p not in (1, 2):
+            raise ValueError("laplacian p must be 1 or 2")
+        self.kind, self.length, self.scales = kind, float(length), scales
+        self.beta, self.alpha, self.p = float(beta), float(alpha), p
+
+    def __call__(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        d = torch.cdist(a, b, p=float(self.p)) if self.kind == "laplacian" else torch.cdist(a, b)
+        out = []
+        for s in self.scales:
+            L = s * self.length
+            if self.kind == "rbf":
+                k = torch.exp(-d.pow(2) / (2 * L**2))
+            elif self.kind == "imq":
+                k = (1 + d.pow(2) / (2 * L**2)).pow(-self.beta)
+            elif self.kind == "rq":
+                k = (1 + d.pow(2) / (2 * self.alpha * L**2)).pow(-self.alpha)
+            elif self.kind in ("laplacian", "matern12"):
+                k = torch.exp(-d / L)
+            elif self.kind == "matern32":
+                r = 3**0.5 * d / L
+                k = (1 + r) * torch.exp(-r)
+            else:  # matern52
+                r = 5**0.5 * d / L
+                k = (1 + r + r.pow(2) / 3) * torch.exp(-r)
+            out.append(k)
+        return torch.stack(out).mean(0)
+
+
 class MMDReward:
-    """RBF-kernel MMD^2 reward, kernel k(z, z') = mean_s exp(-||z - z'||^2 / (2 (s h)^2)).
+    """MMD^2 reward with a selectable, multi-scale radial kernel (see ``RadialKernel``).
 
     ref_feats: reference features y ~ q (all of them, e.g. 50k cached train DINOv2 features).
     n_ref: size of the random reference subsample drawn on every call (M in the doc); None = use all.
     bandwidth: h; None = median pairwise distance of the reference set. scales: multipliers s (multi-kernel).
+    kernel/kernel_beta/kernel_alpha/kernel_p: kernel variant and its shape/norm parameters (see
+    ``RadialKernel``). The defaults reproduce the historical RBF multi-kernel reward.
     """
 
     def __init__(self, ref_feats: torch.Tensor, n_ref: int | None = 5000, bandwidth: float | None = None,
-                 scales: Sequence[float] = (0.5, 1.0, 2.0), seed: int = 0):
+                 scales: Sequence[float] = (0.5, 1.0, 2.0), seed: int = 0,
+                 kernel: str = "rbf", kernel_beta: float = 0.5, kernel_alpha: float = 1.0,
+                 kernel_p: int = 2):
         self.ref = ref_feats
         self.n_ref = n_ref
         self.h = bandwidth if bandwidth is not None else median_pairwise_distance(ref_feats)
         self.scales = tuple(scales)
         self.gen = torch.Generator().manual_seed(seed)
+        self.kind = kernel
+        self.kernel_fn = RadialKernel(kernel, self.h, scales, beta=kernel_beta, alpha=kernel_alpha,
+                                      p=kernel_p)
 
     def kernel(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        d2 = torch.cdist(a, b).pow(2)
-        return torch.stack([torch.exp(-d2 / (2 * (s * self.h) ** 2)) for s in self.scales]).mean(0)
+        return self.kernel_fn(a, b)
 
     @torch.no_grad()
     def __call__(self, z: torch.Tensor) -> torch.Tensor:
