@@ -23,6 +23,7 @@ DINOv2 weights are fetched by `torch.hub` from `dl.fbaipublicfiles.com`. If that
 - `scripts/train_cifar_grpo.py` — CIFAR-10 Flow-GRPO training (writes `eval_fm.py`-compatible checkpoints)
 - `scripts/run_cifar_grpo.py` — chains CIFAR β=0/β>0 GRPO runs for one reward and evaluates them (GPU overnight)
 - `scripts/launch_cifar_rerun.sh` — full CIFAR grid on `ema_0200000.pt`: 3 rewards × 3 β modes
+- `scripts/launch_cifar_kernels.sh` — MMD kernel comparison preset (RBF/IMQ/RQ/Laplacian/Matérn)
 - `GRPO_RUN_PARAMS.md` — frozen manifest of every model, reward, hyperparameter and eval setting for that re-run
 
 ## GRPO fine-tuning
@@ -51,10 +52,10 @@ DRY_RUN=1 bash scripts/launch_cifar_rerun.sh   # print the 9 training commands, 
 RESUME=1 bash scripts/launch_cifar_rerun.sh    # continue after an interruption
 ```
 
-It trains the `base200k` warm-start discriminator if missing, then runs `drl`, `mmd` (RBF-kernel MMD)
-and `energy` (MMD with `k=-||z-z'||`, reported as MMD+MSE) for `beta0`, `beta_static` and
-`beta_iterative`, writing to `runs/cifar_grpo_200k_rerun/<reward>/<mode>/`. The equivalent per-reward
-commands are:
+It trains the `base200k` warm-start discriminator if missing, then runs `drl`, `mmd` (MMD; RBF
+kernel by default) and `energy` (MMD with `k=-||z-z'||`, reported as MMD+MSE) for `beta0`,
+`beta_static` and `beta_iterative`, writing to `runs/cifar_grpo_200k_rerun/<reward>/<mode>/`. The
+equivalent per-reward commands are:
 
 ```bash
 uv run python scripts/run_cifar_grpo.py --reward drl --drl_mode online \
@@ -70,6 +71,37 @@ Batch 64 is used for all rewards: it gives each online discriminator update enou
 still fits because of `--per_step_backward`, which keeps one UNet activation graph alive instead of
 one per SDE step. The update is unchanged; the actual peak is `gpu_peak_reserved_gb` in the first rows
 of each `train.jsonl`.
+
+### MMD kernels
+
+The MMD reward uses the kernels from the kernel notes. All are multi-scale (`L = s·h`, default
+scales `0.5 1.0 2.0`, `h` = median pairwise reference distance) and normalized to `k(x,x)=1`:
+
+| `--mmd_kernel` | Kernel | Tail |
+|---|---|---|
+| `rbf` (default) | `exp(-d²/(2L²))` | Gaussian, light |
+| `imq` | `(1 + d²/(2L²))^(-β)` | polynomial; `--mmd_beta` (default 0.5) |
+| `rq` | `(1 + d²/(2αL²))^(-α)` | polynomial; `--mmd_alpha` (default 1.0) |
+| `laplacian` | `exp(-‖d‖_p/L)` | exponential; `--mmd_p` 1 or 2 (default 2 = Matérn ν=1/2) |
+| `matern12` | `exp(-r)` | exponential |
+| `matern32` | `(1+√3 r)exp(-√3 r)` | slower exponential |
+| `matern52` | `(1+√5 r+5r²/3)exp(-√5 r)` | slower exponential |
+
+Here `d = ‖z-z'‖`, `r = d/L`. Heavier tails keep the per-sample reward (and therefore the GRPO
+advantage) from collapsing to zero when generated and real DINO features are far apart, which helps
+outliers and early rollouts. To run the full kernel comparison:
+
+```bash
+bash scripts/launch_cifar_kernels.sh
+DRY_RUN=1 bash scripts/launch_cifar_kernels.sh   # print the 14 commands, write nothing
+```
+
+It runs `rbf`, `imq`, `rq`, `laplacian` (p=1), `matern12`, `matern32`, `matern52` for `beta0` and
+`beta_static` into `runs/cifar_grpo_200k_kernels/mmd_<kernel>/` (RBF stays in `mmd/`). Every launcher
+override still applies, e.g. `MMD_KERNELS="imq rq" MODES=beta0 bash scripts/launch_cifar_kernels.sh`;
+`scripts/launch_cifar_rerun.sh` itself accepts `MMD_KERNELS` and the `MMD_SCALES`, `MMD_BANDWIDTH`,
+`MMD_N_REF`, `MMD_BETA`, `MMD_ALPHA` and `MMD_P` overrides. For a single kernel on one reward use
+`scripts/run_cifar_grpo.py --reward mmd --mmd_kernel imq --mmd_beta 0.5 ...`.
 
 Conventions: time $t=0$ is noise, $t=1$ is data; velocity nets are called as `net(t, x)`; images are in $[-1, 1]$.
 

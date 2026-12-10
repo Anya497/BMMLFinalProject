@@ -164,16 +164,37 @@ Ordering: the rollout is scored with the **pre-update** discriminator, then the 
 BCE step on that same batch; the next rollout sees the update (one-step lag / simultaneous GAN).
 DINOv2 stays frozen; only the small MLP updates. `disc_loss`/`disc_acc` are logged.
 
-### 5.2 MMD (RBF multi-kernel)
+### 5.2 MMD (selectable multi-kernel; `rbf` in this run)
 
 | Parameter | Value |
 |---|---|
+| `kernel` | `rbf` for this rerun; also `imq`, `rq`, `laplacian`, `matern12`, `matern32`, `matern52` |
 | `n_ref` | 5000 (random reference subsample per call) |
 | `bandwidth` | `None` → median pairwise distance on a 4000-sample subsample of the 50k reference |
 | `scales` | `(0.5, 1.0, 2.0)` |
+| `kernel_beta` | 0.5 (IMQ tail exponent β > 0) |
+| `kernel_alpha` | 1.0 (RQ scale-mixture shape α > 0) |
+| `kernel_p` | 2 (Laplacian norm p ∈ {1,2}; p=2 equals `matern12`) |
 | `seed` | 0 |
-| Kernel | `k(z,z') = mean_s exp(−‖z−z'‖² / (2(s·h)²))` |
 | Reward | attraction to reference − within-batch repulsion |
+
+All kernels share the multi-scale rule `L = s·h` for `s` in `scales` and are normalized to
+`k(x,x)=1`; the table below uses `d = ‖z−z'‖` and `r = d/L`.
+
+| Kernel | Formula | Tail |
+|---|---|---|
+| `rbf` | `exp(−d²/(2L²))` | Gaussian, light |
+| `imq` | `(1 + d²/(2L²))^(−β)` | polynomial |
+| `rq` | `(1 + d²/(2αL²))^(−α)` | polynomial (scale mixture of RBFs) |
+| `laplacian` | `exp(−‖d‖_p/L)` | exponential |
+| `matern12` | `exp(−r)` | exponential (Matérn ν=1/2) |
+| `matern32` | `(1+√3 r)exp(−√3 r)` | slower exponential (ν=3/2) |
+| `matern52` | `(1+√5 r+5r²/3)exp(−√5 r)` | slower exponential (ν=5/2) |
+
+The kernels keep a usable reward/advantage signal for far samples where the Gaussian RBF tail
+vanishes. GRPO still uses the reward as a zeroth-order signal (the feature map stays frozen and
+under `no_grad`), so this changes the advantage, not `grad_x r`. The preset
+`scripts/launch_cifar_kernels.sh` runs the full comparison; see `README.md` for the command.
 
 ### 5.3 Energy (MMD+MSE)
 
@@ -256,6 +277,10 @@ RESUME=1 bash scripts/launch_cifar_rerun.sh     # skip modes whose last.pt exist
 | `DISC` | `checkpoints/disc/base200k.pt` |
 | `MODES` | `beta0 beta_static beta_iterative` |
 | `REWARDS` | `drl mmd energy` |
+| `MMD_KERNELS` | `rbf` (space-separated list; each non-RBF kernel writes `$OUT/mmd_<kernel>`) |
+| `MMD_SCALES` | empty → `0.5 1.0 2.0` in code |
+| `MMD_BANDWIDTH` / `MMD_N_REF` | empty → median pairwise distance / 5000 in code |
+| `MMD_BETA` / `MMD_ALPHA` / `MMD_P` | empty → 0.5 / 1.0 / 2 in code |
 | `BATCH` | 64 |
 | `ITERS` | 1000 |
 | `EVAL_N` | 10000 |
@@ -306,6 +331,9 @@ Differences from that command:
 - `beta0`: `--beta 0.0`, no `--mode`/`--anchor_refresh`.
 - `beta_iterative`: `--beta 0.01 --mode iterative --anchor_refresh 200`.
 - `mmd`/`energy`: drop `--disc_path`, `--drl_mode`, `--drl_kind`, `--drl_*` and `--disc_*`.
+- `mmd` only: add `--mmd_kernel <kernel>` (default `rbf`) and any of `--mmd_scales`,
+  `--mmd_bandwidth`, `--mmd_n_ref`, `--mmd_beta`, `--mmd_alpha`, `--mmd_p`. The commands above keep
+  the RBF default, matching this rerun.
 - `--disc_path` is added only because `--disc` was provided; online DRL can start from scratch.
 
 Evaluation command per mode:
