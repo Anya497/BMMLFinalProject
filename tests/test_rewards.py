@@ -66,6 +66,17 @@ def test_radial_kernels_normalized_symmetric_and_positive():
         assert (kxy > 0).all()
 
 
+def test_default_rbf_matches_historical_formula():
+    """The refactor must keep the old multi-scale RBF reward bit-for-bit close."""
+    torch.manual_seed(0)
+    x, y = torch.randn(32, 4), torch.randn(24, 4)
+    h, scales = 1.7, (0.5, 1.0, 2.0)
+    expected = torch.stack([torch.exp(-torch.cdist(x, y).pow(2) / (2 * (s * h) ** 2))
+                            for s in scales]).mean(0)
+    reward = MMDReward(torch.randn(100, 4), bandwidth=h, scales=scales)
+    assert torch.allclose(reward.kernel(x, y), expected, atol=1e-6)
+
+
 def test_heavy_tailed_kernels_decay_slower_than_rbf():
     """Far samples keep polynomial/exponential signal instead of the vanishing Gaussian tail."""
     rbf = _kernel_at("rbf", 5.0)
