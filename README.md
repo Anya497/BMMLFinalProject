@@ -36,6 +36,12 @@ filesystem, and `--resume` skips modes that already have `last.pt`. Results land
 (`runs/cifar_grpo_200k_rerun` by default), one subdir per β mode with `train.jsonl`, checkpoints, and
 `eval.jsonl`. Toy runs write `results.md` next to their metrics.
 
+By default the launcher evaluates every saved checkpoint (`--eval_all_checkpoints`): after each mode
+trains, all `ema_*.pt` files are scored in one `eval_fm.py` call per sampler, appending an
+FID/FD-DINO/P-R row per checkpoint to `<mode>/eval_curve.jsonl`. The final-step rows are then copied
+into `<mode>/eval.jsonl` so existing report tooling is unchanged. Set `EVAL_ALL_CHECKPOINTS=0` to
+evaluate only `last.pt`, as before.
+
 DRL has two modes. `--drl_mode online` (default) updates the small discriminator MLP during GRPO on
 real DINOv2 features vs the current policy's rollout features (plus a small replay buffer), and uses
 the non-saturating GAN reward `r = log D = -softplus(-s)`. The reward is computed before that

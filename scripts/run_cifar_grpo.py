@@ -3,8 +3,9 @@
 Runs one reward (DRL, MMD or Energy) on the chosen base for beta=0, then beta>0 (static or
 iterative anchor), then evaluates each final checkpoint once with the SDE-10/a=0.3 policy
 sampler and once with the deterministic ODE sampler (Dormand-Prince by default, ``--eval_sampler_ode``
-switches back to Euler). Evaluation runs only on the final ``last.pt`` of each mode, not every N
-steps. For several rewards, run this script once per reward (with different
+switches back to Euler). By default only the final ``last.pt`` of each mode is evaluated; pass
+``--eval_all_checkpoints`` to evaluate every saved ``ema_*.pt`` into ``eval_curve.jsonl`` instead.
+For several rewards, run this script once per reward (with different
 --reward and --out_dir) so runs do not overwrite each other; the top-level
 ``scripts/launch_cifar_rerun.sh`` does exactly that for the full experiment grid.
 
@@ -146,6 +147,8 @@ def main():
     ap.add_argument("--eval_steps_ode", type=int, default=100,
                     help="Euler steps; ignored by dopri5, whose NFE is adaptive")
     ap.add_argument("--eval_steps_sde", type=int, default=10)
+    ap.add_argument("--eval_all_checkpoints", action="store_true",
+                    help="after training, evaluate every saved ema_*.pt into eval_curve.jsonl (FID curve)")
     ap.add_argument("--skip_eval", action="store_true")
     ap.add_argument("--resume", action="store_true", help="skip modes whose last.pt already exists")
     ap.add_argument("--dry_run", action="store_true")
@@ -217,19 +220,42 @@ def main():
             print(f"[{mode}] no {last_ckpt}; skip eval", flush=True)
             continue
         eval_out = run_dir / "eval.jsonl"
-        for sampler, steps in (("sde", args.eval_steps_sde),
-                               (args.eval_sampler_ode, args.eval_steps_ode)):
-            cmd = [
-                sys.executable, str(ROOT / "scripts/eval_fm.py"),
-                "--ckpt", str(last_ckpt), "--n", str(args.eval_n), "--steps", str(steps),
-                "--sampler", sampler, "--sde_a", str(args.sigma_a), "--out", str(eval_out),
-            ]
-            if args.dry_run:
-                print("$ " + " ".join(cmd))
-                continue
-            st = time.time()
-            rc = run(cmd, run_dir / "eval.log")
-            summary.append({"mode": mode, "sampler": sampler, "eval_rc": rc, "eval_seconds": time.time() - st})
+        curve_out = run_dir / "eval_curve.jsonl"
+        if args.eval_all_checkpoints:
+            # One evaluation per saved checkpoint (the final save is the last ema_*.pt). A dry run
+            # cannot glob real files, so show the command with the literal pattern.
+            ckpts = [run_dir / "ema_*.pt"] if args.dry_run else sorted(run_dir.glob("ema_*.pt"))
+            ckpts = ckpts or [last_ckpt]
+            eval_jobs = [(ckpts, curve_out)]
+        else:
+            eval_jobs = [([last_ckpt], eval_out)]
+        for ckpts, out_path in eval_jobs:
+            for sampler, steps in (("sde", args.eval_steps_sde),
+                                   (args.eval_sampler_ode, args.eval_steps_ode)):
+                cmd = [
+                    sys.executable, str(ROOT / "scripts/eval_fm.py"),
+                    "--ckpt", *[str(ck) for ck in ckpts], "--n", str(args.eval_n),
+                    "--steps", str(steps), "--sampler", sampler, "--sde_a", str(args.sigma_a),
+                    "--out", str(out_path),
+                ]
+                if args.dry_run:
+                    print("$ " + " ".join(cmd))
+                    continue
+                st = time.time()
+                rc = run(cmd, run_dir / "eval.log")
+                summary.append({"mode": mode, "sampler": sampler, "eval_rc": rc,
+                                "eval_seconds": time.time() - st, "n_ckpts": len(ckpts),
+                                "out": str(out_path)})
+        if args.eval_all_checkpoints and not args.dry_run and curve_out.exists():
+            # Keep the final-checkpoint rows in eval.jsonl for the report and eval_fm callers;
+            # eval_curve.jsonl remains the full FID-vs-iteration curve.
+            rows = [json.loads(line) for line in curve_out.read_text().splitlines() if line.strip()]
+            if rows:
+                final_step = max(row["step"] for row in rows)
+                with open(eval_out, "w") as f:
+                    for row in rows:
+                        if row["step"] == final_step:
+                            f.write(json.dumps(row) + "\n")
 
     if not args.dry_run:
         payload = {"args": vars(args) | {"base": str(args.base),

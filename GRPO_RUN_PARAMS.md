@@ -228,11 +228,13 @@ Run only if `checkpoints/disc/base200k.pt` is missing (the launcher does it auto
 
 ## 8. Evaluation protocol
 
-Run by `run_cifar_grpo.py` after training each mode, on `last.pt`:
+Run by `run_cifar_grpo.py` after training each mode. By default (`--eval_all_checkpoints`, the
+launcher's `EVAL_ALL_CHECKPOINTS=1`) every saved `ema_XXXXXXX.pt` is evaluated, producing the
+FID-vs-iteration curve; with `EVAL_ALL_CHECKPOINTS=0` only `last.pt` is evaluated.
 
 | Parameter | Value |
 |---|---|
-| Checkpoint | `<mode>/last.pt` |
+| Checkpoint | every `<mode>/ema_*.pt` (default), or just `<mode>/last.pt` |
 | `n` | 10000 generated images |
 | SDE sampler | `--sampler sde --steps 10 --sde_a 0.3` (the GRPO policy sampler) |
 | ODE sampler | `--sampler dopri5 --sde_a 0.3` (adaptive Dormand-Prince; `sde_a` unused; `--steps` ignored, NFE is adaptive) |
@@ -240,7 +242,7 @@ Run by `run_cifar_grpo.py` after training each mode, on `last.pt`:
 | `seed` | 0 |
 | Sampling batch | 500 |
 | Metrics | FID (Inception vs train 50k), FD-DINO (DINOv2-S vs train 50k), Precision/Recall (k=3, vs 10000 fixed train features, seed 0) |
-| Output | appended to `<mode>/eval.jsonl` |
+| Output | one row per checkpoint appended to `<mode>/eval_curve.jsonl`; the final-step rows are mirrored to `<mode>/eval.jsonl` |
 
 `--eval_sampler_ode {dopri5,ode}` selects the deterministic sampler; the default is `dopri5`.
 Euler (`--eval_sampler_ode ode --eval_steps_ode 100`) remains available but is not the reported
@@ -285,6 +287,7 @@ RESUME=1 bash scripts/launch_cifar_rerun.sh     # skip modes whose last.pt exist
 | `ITERS` | 1000 |
 | `EVAL_N` | 10000 |
 | `EVAL_SAMPLER_ODE` | `dopri5` (`ode` for the legacy Euler sampler) |
+| `EVAL_ALL_CHECKPOINTS` | 1 (evaluate every `ema_*.pt`; 0 evaluates only `last.pt`) |
 | `DRL_CLIP` | empty (`None`) |
 | `DRY_RUN` / `RESUME` / `SKIP_DISC` / `SKIP_EVAL` / `FORCE` | 0 |
 | `PYTHON_CMD` | `uv run python` |
@@ -299,18 +302,18 @@ Launcher-level commands (as printed by `DRY_RUN=1`):
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/drl \
   --reward drl --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
-  --eval_sampler_ode dopri5 \
+  --eval_sampler_ode dopri5 --eval_all_checkpoints \
   --drl_mode online --drl_kind nonsat --disc checkpoints/disc/base200k.pt
 
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/mmd \
   --reward mmd --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
-  --eval_sampler_ode dopri5
+  --eval_sampler_ode dopri5 --eval_all_checkpoints
 
 uv run python scripts/run_cifar_grpo.py \
   --base checkpoints/fm_cifar/ema_0200000.pt --out_dir runs/cifar_grpo_200k_rerun/energy \
   --reward energy --modes beta0 beta_static beta_iterative --batch 64 --iters 1000 --eval_n 10000 \
-  --eval_sampler_ode dopri5
+  --eval_sampler_ode dopri5 --eval_all_checkpoints
 ```
 
 Fully expanded training command for the representative DRL / `beta_static` run:
@@ -336,11 +339,14 @@ Differences from that command:
   the RBF default, matching this rerun.
 - `--disc_path` is added only because `--disc` was provided; online DRL can start from scratch.
 
-Evaluation command per mode:
+Evaluation commands per mode: the runner passes every `ema_*.pt` to one `eval_fm.py` call per
+sampler into `<mode>/eval_curve.jsonl` (shown here schematically as `<mode>/ema_*.pt`), then mirrors
+the final-step rows into `<mode>/eval.jsonl`. With `--eval_all_checkpoints` omitted only `last.pt`
+is evaluated and written straight to `eval.jsonl`.
 
 ```bash
-python scripts/eval_fm.py --ckpt <mode>/last.pt --n 10000 --steps 10 \
-  --sampler sde --sde_a 0.3 --out <mode>/eval.jsonl
-python scripts/eval_fm.py --ckpt <mode>/last.pt --n 10000 \
-  --sampler dopri5 --sde_a 0.3 --out <mode>/eval.jsonl
+python scripts/eval_fm.py --ckpt <mode>/ema_*.pt --n 10000 --steps 10 \
+  --sampler sde --sde_a 0.3 --out <mode>/eval_curve.jsonl
+python scripts/eval_fm.py --ckpt <mode>/ema_*.pt --n 10000 \
+  --sampler dopri5 --sde_a 0.3 --out <mode>/eval_curve.jsonl
 ```

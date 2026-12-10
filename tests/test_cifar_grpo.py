@@ -139,6 +139,19 @@ def test_run_cifar_grpo_energy_dry_run_omits_mmd_kernel_flags(tmp_path: Path):
     assert "--mmd_kernel" not in r.stdout
 
 
+def test_run_cifar_grpo_eval_all_checkpoints_dry_run(tmp_path: Path):
+    out = tmp_path / "out"
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "mmd", "--dry_run",
+           "--modes", "beta0", "--eval_all_checkpoints", "--out_dir", str(out)]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    # Evaluation itself can only glob real files, so the dry run shows the pattern and curve output.
+    assert "ema_*.pt" in r.stdout
+    assert "eval_curve.jsonl" in r.stdout
+    assert "eval.jsonl" not in r.stdout
+    assert not out.exists()
+
+
 def test_cifar_run_artifacts_reward_rule():
     base, disc = Path("base.pt"), Path("disc.pt")
     assert disc in cifar_run_artifacts(base, disc, "drl")  # a bare string must work too
@@ -212,6 +225,23 @@ def test_launch_cifar_rerun_dry_run_writes_nothing(tmp_path: Path):
         assert f"--out_dir {out}/{reward}" in r.stdout
     assert "--drl_mode online --drl_kind nonsat" in r.stdout
     assert "--modes beta0 beta_static beta_iterative" in r.stdout
+    # Per-checkpoint evaluation is on by default.
+    assert "--eval_all_checkpoints" in r.stdout
+
+
+def test_launch_cifar_rerun_can_disable_eval_all_checkpoints(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_rerun.sh"
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "EVAL_ALL_CHECKPOINTS": "0"}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--eval_all_checkpoints" not in r.stdout
+    assert "eval_all: 0" in r.stdout
 
 
 def test_launch_cifar_rerun_runs_one_mmd_experiment_per_kernel(tmp_path: Path):

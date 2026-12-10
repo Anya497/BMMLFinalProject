@@ -17,6 +17,10 @@
 # The discriminator is warmed up offline on the new base (same code as before), then keeps
 # updating during GRPO. DINOv2 stays frozen throughout.
 #
+# By default every mode is evaluated at every saved checkpoint (EVAL_ALL_CHECKPOINTS=1): the
+# FID/FD-DINO/P-R curve is appended to <mode>/eval_curve.jsonl, and the final-checkpoint rows are
+# mirrored into <mode>/eval.jsonl for the report. Set EVAL_ALL_CHECKPOINTS=0 for final-only eval.
+#
 # Usage:
 #   bash scripts/launch_cifar_rerun.sh
 #   DRY_RUN=1 bash scripts/launch_cifar_rerun.sh          # print commands, write nothing
@@ -26,7 +30,8 @@
 #
 # Env overrides: BASE, OUT, DISC, MODES, REWARDS, MMD_KERNELS, MMD_SCALES, MMD_BANDWIDTH,
 #                MMD_N_REF, MMD_BETA, MMD_ALPHA, MMD_P, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE,
-#                DRL_CLIP, DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE, PYTHON_CMD.
+#                EVAL_ALL_CHECKPOINTS, DRL_CLIP, DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE,
+#                PYTHON_CMD.
 
 set -euo pipefail
 
@@ -49,6 +54,7 @@ BATCH="${BATCH:-64}"
 ITERS="${ITERS:-1000}"
 EVAL_N="${EVAL_N:-10000}"
 EVAL_SAMPLER_ODE="${EVAL_SAMPLER_ODE:-dopri5}"
+EVAL_ALL_CHECKPOINTS="${EVAL_ALL_CHECKPOINTS:-1}"
 DRL_CLIP="${DRL_CLIP:-}"
 DRY_RUN="${DRY_RUN:-0}"
 RESUME="${RESUME:-0}"
@@ -80,6 +86,7 @@ echo "batch:    $BATCH"
 echo "iters:    $ITERS"
 echo "eval_n:   $EVAL_N"
 echo "eval_ode: $EVAL_SAMPLER_ODE"
+echo "eval_all: $EVAL_ALL_CHECKPOINTS"
 echo "resume:   $RESUME"
 echo "dry_run:  $DRY_RUN"
 echo
@@ -153,6 +160,8 @@ run_reward() {
   fi
   if [[ "$SKIP_EVAL" == "1" ]]; then
     cmd+=(--skip_eval)
+  elif [[ "$EVAL_ALL_CHECKPOINTS" == "1" ]]; then
+    cmd+=(--eval_all_checkpoints)
   fi
   run "${cmd[@]}"
 }
