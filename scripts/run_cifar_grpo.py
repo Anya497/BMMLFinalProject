@@ -3,8 +3,9 @@
 Runs one reward (DRL, MMD or Energy) on the chosen base for beta=0, then beta>0 (static or
 iterative anchor), then evaluates each final checkpoint once with the SDE-10/a=0.3 policy
 sampler and once with the deterministic ODE sampler (Dormand-Prince by default, ``--eval_sampler_ode``
-switches back to Euler). Evaluation runs only on the final ``last.pt`` of each mode, not every N
-steps. For several rewards, run this script once per reward (with different
+switches back to Euler). By default only the final ``last.pt`` of each mode is evaluated; pass
+``--eval_all_checkpoints`` to evaluate every saved ``ema_*.pt`` into ``eval_curve.jsonl`` instead.
+For several rewards, run this script once per reward (with different
 --reward and --out_dir) so runs do not overwrite each other; the top-level
 ``scripts/launch_cifar_rerun.sh`` does exactly that for the full experiment grid.
 
@@ -37,6 +38,7 @@ import time
 from pathlib import Path
 
 from drlft.artifacts import cifar_run_artifacts
+from drlft.rewards import MMD_KERNELS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -117,6 +119,16 @@ def main():
     ap.add_argument("--modes", nargs="+", choices=["beta0", "beta_static", "beta_iterative"],
                     default=["beta0", "beta_static"])
     ap.add_argument("--reward", choices=["drl", "mmd", "energy"], default="drl")
+    ap.add_argument("--mmd_kernel", choices=list(MMD_KERNELS), default="rbf",
+                    help="MMD radial kernel; heavy-tailed variants keep reward signal for far features")
+    ap.add_argument("--mmd_scales", nargs="+", type=float, default=[0.5, 1.0, 2.0],
+                    help="MMD multi-kernel length multipliers")
+    ap.add_argument("--mmd_bandwidth", type=float, default=None,
+                    help="MMD kernel length; default = median pairwise reference distance")
+    ap.add_argument("--mmd_n_ref", type=int, default=5000, help="MMD reference subsample per call")
+    ap.add_argument("--mmd_beta", type=float, default=0.5, help="IMQ tail exponent beta > 0")
+    ap.add_argument("--mmd_alpha", type=float, default=1.0, help="RQ scale-mixture shape alpha > 0")
+    ap.add_argument("--mmd_p", type=int, choices=[1, 2], default=2, help="Laplacian pairwise norm p")
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--n_steps", type=int, default=10)
@@ -135,6 +147,8 @@ def main():
     ap.add_argument("--eval_steps_ode", type=int, default=100,
                     help="Euler steps; ignored by dopri5, whose NFE is adaptive")
     ap.add_argument("--eval_steps_sde", type=int, default=10)
+    ap.add_argument("--eval_all_checkpoints", action="store_true",
+                    help="after training, evaluate every saved ema_*.pt into eval_curve.jsonl (FID curve)")
     ap.add_argument("--skip_eval", action="store_true")
     ap.add_argument("--resume", action="store_true", help="skip modes whose last.pt already exists")
     ap.add_argument("--dry_run", action="store_true")
@@ -180,6 +194,13 @@ def main():
                         "--disc_bs", str(args.disc_bs), "--disc_replay", str(args.disc_replay),
                         "--disc_wd", str(args.disc_wd), "--disc_hidden", str(args.disc_hidden),
                         "--disc_depth", str(args.disc_depth), "--disc_dropout", str(args.disc_dropout)]
+            if args.reward == "mmd":
+                cmd += ["--mmd_kernel", args.mmd_kernel,
+                        "--mmd_scales", *[str(s) for s in args.mmd_scales],
+                        "--mmd_n_ref", str(args.mmd_n_ref), "--mmd_beta", str(args.mmd_beta),
+                        "--mmd_alpha", str(args.mmd_alpha), "--mmd_p", str(args.mmd_p)]
+                if args.mmd_bandwidth is not None:
+                    cmd += ["--mmd_bandwidth", str(args.mmd_bandwidth)]
             if mode != "beta0":
                 cmd += ["--mode", "iterative" if mode == "beta_iterative" else "static",
                         "--anchor_refresh", str(args.anchor_refresh)]
@@ -199,19 +220,42 @@ def main():
             print(f"[{mode}] no {last_ckpt}; skip eval", flush=True)
             continue
         eval_out = run_dir / "eval.jsonl"
-        for sampler, steps in (("sde", args.eval_steps_sde),
-                               (args.eval_sampler_ode, args.eval_steps_ode)):
-            cmd = [
-                sys.executable, str(ROOT / "scripts/eval_fm.py"),
-                "--ckpt", str(last_ckpt), "--n", str(args.eval_n), "--steps", str(steps),
-                "--sampler", sampler, "--sde_a", str(args.sigma_a), "--out", str(eval_out),
-            ]
-            if args.dry_run:
-                print("$ " + " ".join(cmd))
-                continue
-            st = time.time()
-            rc = run(cmd, run_dir / "eval.log")
-            summary.append({"mode": mode, "sampler": sampler, "eval_rc": rc, "eval_seconds": time.time() - st})
+        curve_out = run_dir / "eval_curve.jsonl"
+        if args.eval_all_checkpoints:
+            # One evaluation per saved checkpoint (the final save is the last ema_*.pt). A dry run
+            # cannot glob real files, so show the command with the literal pattern.
+            ckpts = [run_dir / "ema_*.pt"] if args.dry_run else sorted(run_dir.glob("ema_*.pt"))
+            ckpts = ckpts or [last_ckpt]
+            eval_jobs = [(ckpts, curve_out)]
+        else:
+            eval_jobs = [([last_ckpt], eval_out)]
+        for ckpts, out_path in eval_jobs:
+            for sampler, steps in (("sde", args.eval_steps_sde),
+                                   (args.eval_sampler_ode, args.eval_steps_ode)):
+                cmd = [
+                    sys.executable, str(ROOT / "scripts/eval_fm.py"),
+                    "--ckpt", *[str(ck) for ck in ckpts], "--n", str(args.eval_n),
+                    "--steps", str(steps), "--sampler", sampler, "--sde_a", str(args.sigma_a),
+                    "--out", str(out_path),
+                ]
+                if args.dry_run:
+                    print("$ " + " ".join(cmd))
+                    continue
+                st = time.time()
+                rc = run(cmd, run_dir / "eval.log")
+                summary.append({"mode": mode, "sampler": sampler, "eval_rc": rc,
+                                "eval_seconds": time.time() - st, "n_ckpts": len(ckpts),
+                                "out": str(out_path)})
+        if args.eval_all_checkpoints and not args.dry_run and curve_out.exists():
+            # Keep the final-checkpoint rows in eval.jsonl for the report and eval_fm callers;
+            # eval_curve.jsonl remains the full FID-vs-iteration curve.
+            rows = [json.loads(line) for line in curve_out.read_text().splitlines() if line.strip()]
+            if rows:
+                final_step = max(row["step"] for row in rows)
+                with open(eval_out, "w") as f:
+                    for row in rows:
+                        if row["step"] == final_step:
+                            f.write(json.dumps(row) + "\n")
 
     if not args.dry_run:
         payload = {"args": vars(args) | {"base": str(args.base),

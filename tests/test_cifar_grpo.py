@@ -54,6 +54,13 @@ def test_cifar_grpo_argparse_smoke():
     assert "--drl_clip" in r.stdout
     assert "--disc_lr" in r.stdout
     assert "--disc_replay" in r.stdout
+    assert "--mmd_kernel" in r.stdout
+    assert "--mmd_scales" in r.stdout
+    assert "--mmd_bandwidth" in r.stdout
+    assert "--mmd_n_ref" in r.stdout
+    assert "--mmd_beta" in r.stdout
+    assert "--mmd_alpha" in r.stdout
+    assert "--mmd_p" in r.stdout
 
 
 def _load_script(name: str):
@@ -108,6 +115,41 @@ def test_run_cifar_grpo_eval_sampler_ode_flag(tmp_path: Path):
     assert "--sampler ode" in r.stdout
     assert "--steps 50" in r.stdout
     assert "--sampler dopri5" not in r.stdout
+
+
+def test_run_cifar_grpo_dry_run_forwards_mmd_kernel(tmp_path: Path):
+    out = tmp_path / "out"
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "mmd", "--dry_run",
+           "--modes", "beta0", "--mmd_kernel", "imq", "--mmd_beta", "0.25",
+           "--mmd_scales", "1", "2", "--out_dir", str(out)]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--mmd_kernel imq" in r.stdout
+    assert "--mmd_beta 0.25" in r.stdout
+    assert "--mmd_scales 1.0 2.0" in r.stdout
+    assert "--mmd_p 2" in r.stdout
+    assert not out.exists()
+
+
+def test_run_cifar_grpo_energy_dry_run_omits_mmd_kernel_flags(tmp_path: Path):
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "energy", "--dry_run",
+           "--modes", "beta0", "--out_dir", str(tmp_path / "out")]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--mmd_kernel" not in r.stdout
+
+
+def test_run_cifar_grpo_eval_all_checkpoints_dry_run(tmp_path: Path):
+    out = tmp_path / "out"
+    cmd = [sys.executable, "scripts/run_cifar_grpo.py", "--reward", "mmd", "--dry_run",
+           "--modes", "beta0", "--eval_all_checkpoints", "--out_dir", str(out)]
+    r = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    # Evaluation itself can only glob real files, so the dry run shows the pattern and curve output.
+    assert "ema_*.pt" in r.stdout
+    assert "eval_curve.jsonl" in r.stdout
+    assert "eval.jsonl" not in r.stdout
+    assert not out.exists()
 
 
 def test_cifar_run_artifacts_reward_rule():
@@ -183,3 +225,61 @@ def test_launch_cifar_rerun_dry_run_writes_nothing(tmp_path: Path):
         assert f"--out_dir {out}/{reward}" in r.stdout
     assert "--drl_mode online --drl_kind nonsat" in r.stdout
     assert "--modes beta0 beta_static beta_iterative" in r.stdout
+    # Per-checkpoint evaluation is on by default.
+    assert "--eval_all_checkpoints" in r.stdout
+
+
+def test_launch_cifar_rerun_can_disable_eval_all_checkpoints(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_rerun.sh"
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "EVAL_ALL_CHECKPOINTS": "0"}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--eval_all_checkpoints" not in r.stdout
+    assert "eval_all: 0" in r.stdout
+
+
+def test_launch_cifar_rerun_runs_one_mmd_experiment_per_kernel(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_rerun.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "REWARDS": "mmd", "MMD_KERNELS": "rbf imq", "MMD_P": "1", "MODES": "beta0"}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("scripts/run_cifar_grpo.py") == 2
+    assert f"--out_dir {out}/mmd --reward mmd" in r.stdout
+    assert f"--out_dir {out}/mmd_imq --reward mmd" in r.stdout
+    assert "--mmd_kernel rbf" in r.stdout
+    assert "--mmd_kernel imq" in r.stdout
+    assert "--mmd_p 1" in r.stdout
+    assert not out.exists()
+
+
+def test_launch_cifar_kernels_preset_dry_run(tmp_path: Path):
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts" / "launch_cifar_kernels.sh"
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"sentinel")
+    out = tmp_path / "out"
+    env = os.environ | {"DRY_RUN": "1", "SKIP_DISC": "1", "BASE": str(base), "OUT": str(out),
+                        "MMD_KERNELS": "rbf imq", "MODES": "beta0"}
+    r = subprocess.run(["bash", str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("scripts/run_cifar_grpo.py") == 2
+    for sub in (f"{out}/mmd", f"{out}/mmd_imq"):
+        assert f"--out_dir {sub} --reward mmd" in r.stdout
+    assert "--mmd_kernel imq" in r.stdout
+    assert "--modes beta0" in r.stdout
+    assert not out.exists()
