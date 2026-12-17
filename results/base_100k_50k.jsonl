@@ -1,0 +1,1 @@
+{"ckpt": "checkpoints/fm_cifar/ema_0100000.pt", "step": 100000, "n": 50000, "sampler": "dopri5", "sde_a": null, "steps": null, "seed": 0, "fid": 5.741769718787907, "fd_dino": 176.6934147344641, "precision": 0.6575999855995178, "recall": 0.5722999572753906, "t_gen": 5773.654116868973, "t_total": 5895.076918840408}

@@ -1,0 +1,71 @@
+{
+ "median_h": 63.9819450378418,
+ "nn_dist_median": 38.821800231933594,
+ "batch_dist_median": 59.86994552612305,
+ "config": {
+  "ckpt": "checkpoints/fm_cifar/ema_0200000.pt",
+  "ref": "cache/cifar10_train_dino.pt",
+  "batches": "16",
+  "batch": "64",
+  "n_steps": "20",
+  "n_ref": "5000",
+  "out": "results/kernel_correlation.json"
+ },
+ "spearman": {
+  "energy": {
+   "energy": 0.9999999999999998,
+   "mean_shift": 0.9862866300366299,
+   "ref_noise": 0.9953153617216115
+  },
+  "rbf": {
+   "energy": 0.9963341346153844,
+   "mean_shift": 0.9747281364468863,
+   "ref_noise": 0.9962826236263734
+  },
+  "imq": {
+   "energy": 0.9990871108058605,
+   "mean_shift": 0.9823574862637361,
+   "ref_noise": 0.9955271291208789
+  },
+  "rq": {
+   "energy": 0.9976991758241756,
+   "mean_shift": 0.9781307234432233,
+   "ref_noise": 0.9958877060439558
+  },
+  "matern12": {
+   "energy": 0.994805975274725,
+   "mean_shift": 0.9715516254578753,
+   "ref_noise": 0.9962854853479851
+  },
+  "matern32": {
+   "energy": 0.9957904075091573,
+   "mean_shift": 0.9735147664835163,
+   "ref_noise": 0.9962482829670327
+  },
+  "matern52": {
+   "energy": 0.9961509844322343,
+   "mean_shift": 0.9743503891941391,
+   "ref_noise": 0.9962196657509156
+  },
+  "sq_dist": {
+   "energy": 0.9929630265567764,
+   "mean_shift": 0.9956988324175822,
+   "ref_noise": 0.9939903846153844
+  },
+  "poly3_kid": {
+   "energy": 0.941743933150183,
+   "mean_shift": 0.9365441849816848,
+   "ref_noise": 0.9953554258241756
+  },
+  "rbf_0.25h": {
+   "energy": 0.8741157280219779,
+   "mean_shift": 0.8218692765567764,
+   "ref_noise": 0.9961195054945053
+  },
+  "rbf_0.1h": {
+   "energy": 0.011713026556776553,
+   "mean_shift": 0.026619734432234428,
+   "ref_noise": 0.9336824633699632
+  }
+ }
+}

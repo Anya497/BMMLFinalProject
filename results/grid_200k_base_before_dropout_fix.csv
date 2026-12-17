@@ -1,0 +1,8 @@
+sampler,run,fid,fd_dino,precision,recall
+dopri5,base_200k,6.21,127.78,0.684,0.607
+dopri5,mmd_beta0,6.49,118.13,0.689,0.601
+dopri5,mmd_beta_static,6.55,119.91,0.689,0.597
+dopri5,energy_beta0,6.42,118.62,0.691,0.604
+dopri5,energy_beta_static,6.55,120.51,0.689,0.599
+dopri5,drl_beta0,6.82,143.97,0.676,0.597
+dopri5,drl_beta_static,6.47,138.67,0.684,0.600

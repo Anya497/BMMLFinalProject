@@ -1,0 +1,15 @@
+sampler,run,fid,fd_dino,precision,recall
+ode100,base_20k,20.63,494.4,0.571,0.557
+ode100,mmd_beta0,18.43,430.8,0.584,0.538
+ode100,mmd_beta_static,19.51,446.2,0.579,0.529
+ode100,energy_beta0,18.50,431.9,0.591,0.540
+ode100,energy_beta_static,19.54,447.8,0.583,0.530
+ode100,drl_beta0,48.49,796.5,0.625,0.428
+ode100,drl_beta_static,26.25,569.8,0.591,0.501
+sde10,base_20k,28.86,582.0,0.493,0.498
+sde10,mmd_beta0,19.07,441.2,0.557,0.505
+sde10,mmd_beta_static,20.84,482.0,0.532,0.493
+sde10,energy_beta0,19.17,440.4,0.563,0.497
+sde10,energy_beta_static,20.76,480.4,0.531,0.494
+sde10,drl_beta0,57.18,813.9,0.651,0.398
+sde10,drl_beta_static,28.64,567.8,0.581,0.482
