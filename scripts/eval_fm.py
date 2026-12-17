@@ -1,9 +1,10 @@
 """Evaluate FM checkpoints: FID (Inception, vs train 50k), Precision/Recall (Inception, k=3, vs n random train
-images), FD_DINO (DINOv2-S, vs train 50k). Samples come from the deterministic Euler ODE sampler.
+images), FD_DINO (DINOv2-S, vs train 50k). Samples come from the deterministic Dormand-Prince ODE sampler by
+default (`--sampler dopri5`); `--sampler ode` selects fixed-step Euler and `--sampler sde` the Flow-GRPO policy.
 
 Needs cache/ from scripts/cache_features.py. Appends one JSON line per checkpoint to --out.
 
-Run: uv run python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0050000.pt [...] --n 10000 --steps 100
+Run: uv run python scripts/eval_fm.py --ckpt checkpoints/fm_cifar/ema_0050000.pt [...] --n 10000
 """
 
 import argparse
@@ -54,13 +55,28 @@ class Evaluator:
         self.stats_d = gaussian_stats(torch.load(cache / "cifar10_train_dino.pt"))
 
     @torch.no_grad()
-    def __call__(self, imgs_uint8: torch.Tensor, bs: int = 500) -> dict:
+    def features(self, imgs_uint8: torch.Tensor, bs: int) -> tuple[torch.Tensor, torch.Tensor]:
         fi, fd = [], []
         for i in range(0, imgs_uint8.shape[0], bs):
             x = imgs_uint8[i : i + bs].cuda()
             fi.append(self.incep(x).cpu())
             fd.append(self.dino(x).cpu())
-        fi, fd = torch.cat(fi), torch.cat(fd)
+        return torch.cat(fi), torch.cat(fd)
+
+    @torch.no_grad()
+    def __call__(self, imgs_uint8: torch.Tensor, bs: int = 500) -> dict:
+        # On a GPU shared with a training run the 299/224 px feature passes can run out of memory
+        # after a long generation; halve the batch and retry instead of losing the samples.
+        while True:
+            try:
+                fi, fd = self.features(imgs_uint8, bs)
+                break
+            except torch.OutOfMemoryError:
+                if bs <= 5:
+                    raise
+                torch.cuda.empty_cache()
+                bs //= 2
+                print(f"OOM in feature extraction, retrying with batch {bs}", flush=True)
         prec, rec = precision_recall(self.real_pr[: fi.shape[0]], fi)
         return dict(
             fid=frechet_distance(*gaussian_stats(fi), *self.stats_i),
@@ -71,7 +87,7 @@ class Evaluator:
 
 
 @torch.no_grad()
-def generate(net, n: int, steps: int, seed: int, bs: int = 500, sampler: str = "ode", sde_a: float = 0.7) -> torch.Tensor:
+def generate(net, n: int, steps: int, seed: int, bs: int = 500, sampler: str = "dopri5", sde_a: float = 0.7) -> torch.Tensor:
     """sampler='ode': deterministic Euler; 'dopri5': adaptive fp32 ODE (steps ignored, as in torchcfm's FID eval);
     'sde': the Flow-GRPO policy sampler (sde.sde_rollout), i.e. what GRPO trains."""
     g = torch.Generator(device="cuda").manual_seed(seed)
@@ -93,11 +109,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", type=Path, nargs="+", required=True)
     ap.add_argument("--n", type=int, default=10000)
-    ap.add_argument("--steps", type=int, default=100, help="Euler steps of the eval ODE sampler")
-    ap.add_argument("--sampler", choices=["ode", "dopri5", "sde"], default="ode")
+    ap.add_argument("--steps", type=int, default=100, help="Euler steps (used only by --sampler ode; dopri5 is adaptive)")
+    ap.add_argument("--sampler", choices=["ode", "dopri5", "sde"], default="dopri5")
     ap.add_argument("--sde_a", type=float, default=0.7, help="noise level a of sigma_t = a sqrt((1-t)/t)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--feat_bs", type=int, default=500, help="batch of the Inception/DINO feature passes")
     ap.add_argument("--out", type=Path, default=Path("runs/eval_fm.jsonl"))
     args = ap.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -114,7 +131,7 @@ def main():
         t_gen = time.time() - t0
         rec = dict(ckpt=str(ck), step=torch.load(ck, map_location="cpu", weights_only=False)["step"],
                    n=args.n, sampler=args.sampler, sde_a=args.sde_a if args.sampler == "sde" else None,
-                   steps=None if args.sampler == "dopri5" else args.steps, seed=args.seed, **ev(imgs), t_gen=t_gen, t_total=time.time() - t0)
+                   steps=None if args.sampler == "dopri5" else args.steps, seed=args.seed, **ev(imgs, bs=args.feat_bs), t_gen=t_gen, t_total=time.time() - t0)
         print(json.dumps(rec), flush=True)
         with open(args.out, "a") as f:
             f.write(json.dumps(rec) + "\n")

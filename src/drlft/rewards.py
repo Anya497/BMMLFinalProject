@@ -7,7 +7,9 @@ GRPO is zeroth order and does not need grad_x r.
 - MMDReward: unbiased U-statistic  r_i = mean_j k(z_i, y_j) - 1/(B-1) sum_{j != i} k(z_i, z_j)
   (attraction to reference set y ~ q, repulsion within the batch, which is the batch estimate of p).
 - EnergyReward: the MMD reward with k(z, z') = -||z - z'||, no bandwidth.
-- DiscriminatorReward: static logit s_psi(z) ~ log q(z) / p_ref(z) (one-shot DRL), or JS / chi^2 variants.
+- DiscriminatorReward: static logit s_psi(z) ~ log q(z) / p_ref(z) (one-shot DRL), or JS / nonsat / chi^2 variants.
+- OnlineDiscriminatorReward: the same discriminator, but its MLP is updated during GRPO on real vs current
+  policy features, with a non-saturating GAN reward by default. DINOv2 stays frozen.
 """
 
 from collections.abc import Callable, Sequence
@@ -141,9 +143,10 @@ def train_discriminator(pos: torch.Tensor, neg: torch.Tensor, val_frac: float = 
 
 
 class DiscriminatorReward:
-    """One-shot DRL reward from a frozen discriminator logit s = log D / (1 - D).
+    """DRL reward from a discriminator logit s = log D / (1 - D).
 
-    kind: 'rkl' -> s (reverse KL, DRL paper), 'js' -> -log(1 - D) = softplus(s), 'chi2' -> 1 - exp(-s).
+    kind: 'rkl' -> s (reverse KL, DRL paper), 'js' -> -log(1 - D) = softplus(s),
+          'nonsat' -> log(D) = -softplus(-s) (non-saturating GAN), 'chi2' -> 1 - exp(-s).
     clip: optional symmetric clamp of the logit (keeps a few out-of-distribution samples from dominating).
     """
 
@@ -159,9 +162,95 @@ class DiscriminatorReward:
             return s
         if self.kind == "js":
             return F.softplus(s)
+        if self.kind == "nonsat":
+            return -F.softplus(-s)
         if self.kind == "chi2":
             return 1 - torch.exp(-s)
         raise ValueError(self.kind)
+
+
+class OnlineDiscriminatorReward:
+    """DRL reward with a discriminator that keeps learning during GRPO.
+
+    The reward is the same logit transform as ``DiscriminatorReward`` (default ``nonsat``:
+    ``log D = -softplus(-s)``). Between rollouts the small discriminator MLP is updated with BCE on
+    positives (real features) and negatives (features of the current policy, optionally mixed with a
+    replay buffer of older fakes). DINOv2 / the feature map are not updated.
+
+    Ordering: ``__call__`` scores the batch with the current discriminator, then ``update`` trains it
+    on that same batch. The reward therefore has a one-step lag: a rollout is scored by the
+    discriminator trained on the previous rollouts, and the next rollout sees the update. This is the
+    usual simultaneous GAN ordering and avoids rewarding a discriminator that was just fit to the
+    very samples being scored.
+    """
+
+    def __init__(self, disc: Discriminator, real_feats: torch.Tensor, kind: str = "nonsat",
+                 clip: float | None = None, lr: float = 1e-4, steps: int = 1, bs: int = 256,
+                 replay_batches: int = 4, weight_decay: float = 1e-4, max_grad_norm: float | None = 1.0,
+                 seed: int = 0):
+        self.disc = disc.requires_grad_(True)  # online reward is responsible for training it
+        self.device = next(self.disc.parameters()).device
+        self.real = real_feats.float().to(self.device)
+        self.kind = kind
+        self.clip = clip
+        self.steps = int(steps)
+        self.bs = int(bs)
+        self.replay_batches = int(replay_batches)
+        if self.steps < 1:
+            raise ValueError("steps must be >= 1")
+        if self.bs < 2:
+            raise ValueError("bs must be >= 2")
+        if self.replay_batches < 0:
+            raise ValueError("replay_batches must be >= 0")
+        self.weight_decay = weight_decay
+        self.max_grad_norm = max_grad_norm
+        self.gen = torch.Generator().manual_seed(seed)
+        self.opt = torch.optim.AdamW(self.disc.parameters(), lr=lr, weight_decay=weight_decay)
+        self.replay: torch.Tensor | None = None
+        self.last_stats: dict[str, float] = {}
+
+    @torch.no_grad()
+    def __call__(self, z: torch.Tensor) -> torch.Tensor:
+        self.disc.eval()
+        return DiscriminatorReward(self.disc, kind=self.kind, clip=self.clip)(z)
+
+    def _real_batch(self, n: int) -> torch.Tensor:
+        idx = torch.randint(self.real.shape[0], (n,), generator=self.gen)
+        return self.real[idx.to(self.device)]
+
+    def update(self, z_fake: torch.Tensor) -> None:
+        """One or more BCE steps on real features vs the given fake features (+ replay)."""
+        z_fake = z_fake.detach().float().to(self.device)
+        pool = z_fake if self.replay is None else torch.cat([self.replay.to(self.device), z_fake])
+        n = min(self.bs, pool.shape[0], self.real.shape[0])
+        if n < 2:
+            return
+        self.disc.train()
+        losses, accs = [], []
+        # enable_grad lets this run inside the rollout's no_grad block without tracking the policy.
+        with torch.enable_grad():
+            for _ in range(self.steps):
+                real = self._real_batch(n)
+                idx = torch.randint(pool.shape[0], (n,), generator=self.gen).to(pool.device)
+                fake = pool[idx]
+                x = torch.cat([real, fake])
+                y = torch.cat([torch.ones(n, device=x.device), torch.zeros(n, device=x.device)])
+                logit = self.disc(x)
+                loss = F.binary_cross_entropy_with_logits(logit, y)
+                self.opt.zero_grad(set_to_none=True)
+                loss.backward()
+                if self.max_grad_norm is not None:
+                    torch.nn.utils.clip_grad_norm_(self.disc.parameters(), self.max_grad_norm)
+                self.opt.step()
+                losses.append(loss.item())
+                accs.append(((logit.detach() > 0).float() == y).float().mean().item())
+        self.disc.eval()
+        if self.replay_batches > 0:
+            self.replay = z_fake if self.replay is None else torch.cat([self.replay.to(self.device), z_fake])
+            max_n = self.replay_batches * z_fake.shape[0]
+            if self.replay.shape[0] > max_n:
+                self.replay = self.replay[-max_n:]
+        self.last_stats = {"disc_loss": sum(losses) / len(losses), "disc_acc": sum(accs) / len(accs)}
 
 
 class FeatureReward:
@@ -175,20 +264,40 @@ class FeatureReward:
         return self.reward(self.phi(x))
 
 
+class OnlineFeatureReward(FeatureReward):
+    """x -> phi(x) -> reward with the current discriminator, then update the discriminator on the batch."""
+
+    @torch.no_grad()
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        z = self.phi(x)
+        r = self.reward(z)
+        self.reward.update(z)
+        return r
+
+
 def load_discriminator(path, device: str = "cuda") -> Discriminator:
     """Load a discriminator saved by scripts/train_discriminator.py."""
     ck = torch.load(path, map_location=device, weights_only=False)
     disc = Discriminator(**ck["config"]).to(device)
     disc.load_state_dict(ck["state"])
+    disc.config = ck["config"]
     return disc.eval().requires_grad_(False)
 
 
-def make_cifar_reward(kind: str, device: str = "cuda", disc_path=None, cache_dir="cache", **kwargs) -> FeatureReward:
+def make_cifar_reward(kind: str, device: str = "cuda", disc_path=None, cache_dir="cache",
+                      online: bool = False, drl_kind: str | None = None, clip: float | None = None,
+                      disc_lr: float = 1e-4, disc_steps: int = 1, disc_bs: int = 256,
+                      disc_replay: int = 4, disc_weight_decay: float = 1e-4,
+                      disc_hidden: int = 512, disc_depth: int = 3, disc_dropout: float = 0.1,
+                      seed: int = 0, **kwargs) -> FeatureReward:
     """x in [-1, 1] (B, 3, 32, 32) -> reward (B,) on DINOv2-S features.
 
-    kind='drl': static discriminator logit (needs disc_path, e.g. checkpoints/disc/base20k.pt);
-    kind='mmd' / 'energy': online batch rewards against cached train DINOv2 features.
-    Extra kwargs go to the reward class (e.g. n_ref, scales, clip, kind for DiscriminatorReward via drl_kind).
+    kind='drl': discriminator reward. ``online=False`` (default) is the old static one-shot discriminator;
+    ``online=True`` trains the discriminator MLP during GRPO on real vs current-policy features and
+    defaults to the non-saturating reward ``log D``. ``disc_path`` is required for static DRL and is an
+    optional warm start for online DRL.
+    kind='mmd' / 'energy': batch rewards against cached train DINOv2 features (Energy uses k=-||z-z'||).
+    Extra kwargs go to the MMD/Energy reward class (e.g. n_ref, scales).
     """
     from pathlib import Path
 
@@ -198,7 +307,27 @@ def make_cifar_reward(kind: str, device: str = "cuda", disc_path=None, cache_dir
     dino = DinoFeatures().to(device)
     phi = lambda x: dino(to_uint8(x))  # noqa: E731
     if kind == "drl":
-        return FeatureReward(phi, DiscriminatorReward(load_discriminator(disc_path, device), kind=kwargs.pop("drl_kind", "rkl"), **kwargs))
+        drl_kind = drl_kind or ("nonsat" if online else "rkl")
+        if not online:
+            if disc_path is None:
+                raise ValueError("disc_path is required for static DRL; use online=True for a trainable discriminator")
+            return FeatureReward(phi, DiscriminatorReward(load_discriminator(disc_path, device), kind=drl_kind, clip=clip))
+        real = torch.load(Path(cache_dir) / "cifar10_train_dino.pt").to(device)
+        if disc_path is not None:
+            disc = load_discriminator(disc_path, device)
+        else:
+            disc = Discriminator(real.shape[1], hidden=disc_hidden, depth=disc_depth, dropout=disc_dropout).to(device)
+            disc.config = dict(dim=real.shape[1], hidden=disc_hidden, depth=disc_depth, dropout=disc_dropout)
+            g = torch.Generator().manual_seed(seed)
+            idx = torch.randperm(real.shape[0], generator=g)[: min(10000, real.shape[0])].to(real.device)
+            sample = real[idx]
+            with torch.no_grad():
+                disc.mu.copy_(sample.mean(0))
+                disc.sd.copy_(sample.std(0) + 1e-6)
+        reward = OnlineDiscriminatorReward(disc, real, kind=drl_kind, clip=clip, lr=disc_lr, steps=disc_steps,
+                                           bs=disc_bs, replay_batches=disc_replay, weight_decay=disc_weight_decay,
+                                           seed=seed)
+        return OnlineFeatureReward(phi, reward)
     ref = torch.load(Path(cache_dir) / "cifar10_train_dino.pt").to(device)
     if kind == "mmd":
         return FeatureReward(phi, MMDReward(ref, **kwargs))
