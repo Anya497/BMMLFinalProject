@@ -1,0 +1,510 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype,amsmath,amssymb,booktabs,graphicx,xcolor,tikz,caption,enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{needspace,placeins}
+\usepackage[colorlinks,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep,leftmargin=1.4em}
+\setlength{\parskip}{0.35em}\setlength{\parindent}{0pt}
+\emergencystretch=1.5em
+\newcommand{\data}{p_{\mathrm{data}}}
+\newcommand{\pref}{p_{\mathrm{ref}}}
+\newcommand{\fdd}{\mathrm{FD}_{\mathrm{DINO}}}
+\definecolor{base}{HTML}{257de0}\definecolor{rl}{HTML}{f47230}
+
+\title{\vspace{-1.2cm}Fine-Tuning a Flow Matching Model with\\ Distributional Rewards and Flow-GRPO\\[2pt]
+\large BMML course, final project report}
+\author{Anna Chistyakova \and Igor Dubinkin}
+\date{\small Supervisor: Sergei Kholkin\\[2pt] December 17, 2026}
+
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}\renewcommand{\textfraction}{0.08}\renewcommand{\floatpagefraction}{0.85}\setcounter{totalnumber}{5}\setcounter{bottomnumber}{2}
+\begin{document}
+\maketitle
+\vspace{-0.6cm}
+
+\begin{abstract}\noindent
+A generative model trained by flow matching minimises a regression loss on velocities, and the distribution it
+produces still differs from the data. We try to close part of this gap with reinforcement learning: the reward
+measures how well the \emph{distribution} of generated images matches the distribution of real ones, so no human
+preferences or external reward model are needed. The base is a 35.7M-parameter unconditional flow matching model
+that we trained on CIFAR-10. We fine-tune it with Flow-GRPO, using the maximum mean discrepancy (MMD), the energy
+distance and a discriminator as sources of reward. 600 iterations with an MMD or energy reward lower FID-50k from
+4.17 to 3.73--3.77. The same wall-clock time spent on ordinary flow matching gives 3.92, and the base needs
+300--350 thousand steps in total to reach the same level. This works only if training rollouts have enough sampling steps; otherwise the policy learns to
+compensate the error of its own coarse sampler. The discriminator reward did not work in any of our settings. We
+also explain why different MMD kernels gave almost identical models.
+\end{abstract}
+
+\section{Problem formulation}
+
+\textbf{Task.} We have a pretrained generative model $\pref$ and the dataset it was trained on, $\data$. The model
+is good but not perfect: $\pref\neq\data$. Training it longer with the same loss helps more and more slowly. The
+question of the project is whether fine-tuning with a reward defined on distributions can bring the model closer
+to the data, and whether it does so more efficiently than simply continuing the original training.
+
+Formally, we look for parameters $\theta$ that minimise a divergence between the generated and the real distribution,
+with an optional penalty for leaving the base model:
+\begin{equation}
+\min_\theta\; \lambda\,\mathcal D(p_\theta,\data)+\beta\,\mathrm{KL}\big(\mathbb P^\theta\,\|\,\mathbb P^{\mathrm{ref}}\big),
+\qquad \beta\ge 0 .
+\label{eq:obj}
+\end{equation}
+Here $\mathbb P^\theta$ is the distribution over whole sampling trajectories and $p_\theta$ that of the final images.
+
+\textbf{Why reinforcement learning.} Flow matching regresses a velocity field at points between noise and real
+images. It never looks at the model's own samples, and a small regression error does not tell which samples look
+wrong. RL works the other way round: the model generates images, the images are scored, and the probability of
+well-scored trajectories goes up. The score only has to be computed, not differentiated, so any feature extractor
+and any divergence can be used.
+
+\textbf{Objectives.}
+\begin{enumerate}
+\item Train a flow matching base on CIFAR-10 and keep checkpoints at different training stages.
+\item Implement Flow-GRPO with distributional rewards (MMD, energy distance, discriminator) and check it on 2D data.
+\item Find out whether the reward improves a metric that is \emph{independent} of it, with a sampler that was not used
+for training, and compare with the base trained further at equal compute.
+\item Understand what in the reward and in the solver determines the result.
+\end{enumerate}
+
+\section{Background}
+
+\textbf{Flow matching.} Flow matching \citep{lipman2023,tong2024} learns a velocity field that moves noise into data.
+Take noise $x_0\sim\mathcal N(0,I)$, a real image $x_1$, and connect them by a straight line
+$x_t=(1-t)\,x_0+t\,x_1$, so that $t=0$ is noise and $t=1$ is data. The velocity along the line is $x_1-x_0$, and a network
+is trained to predict it:
+\begin{equation}
+\mathcal L_{\mathrm{FM}}(\theta)=\mathbb E_{t,x_0,x_1}\big\|v_\theta(t,x_t)-(x_1-x_0)\big\|^2 .
+\end{equation}
+The optimal $v$ is the average direction over all lines passing through $x_t$. To generate an image we draw noise and solve
+the ordinary differential equation $dx=v_\theta(t,x)\,dt$ from $t=0$ to $t=1$. The numerical solver matters: Euler with a
+fixed number of steps is cheap but inexact, the adaptive Dormand--Prince method (\texttt{dopri5}) is close to the exact
+solution.
+
+\textbf{From ODE to SDE.} RL needs the probability of each action, and an ODE step is deterministic. One can add noise and
+compensate it in the drift so that the distribution at every time $t$ stays the same \citep{song2021,albergo2023}:
+\begin{equation}
+dx=\Big[v_\theta+\tfrac{\sigma_t^2}{2}\,s_\theta\Big]dt+\sigma_t\,dW,\qquad
+s_\theta(t,x)=\nabla\log p_t(x)=\frac{t\,v_\theta(t,x)-x}{1-t}.
+\label{eq:sde}
+\end{equation}
+The score $s_\theta$ is a function of the velocity, so no extra network is needed. One Euler--Maruyama step of
+\eqref{eq:sde} is a Gaussian, $\pi_\theta(x_{k+1}|x_k)=\mathcal N\big(x_k+b_\theta\Delta t,\ \sigma_{t_k}^2\Delta t\,I\big)$, where
+$b_\theta$ is the drift in brackets, and its log-probability has a closed form.
+
+\textbf{Reward from a divergence.} A divergence is one number for a whole distribution, while RL needs a score per
+image. The link is the first variation: for fixed $\bar p=p_\theta$ (no gradient through it),
+\begin{equation}
+\nabla_\theta\big[-\mathcal D(p_\theta,q)\big]=\nabla_\theta\,\mathbb E_{x\sim p_\theta}\big[r_{\mathcal D}(x)\big],\qquad
+r_{\mathcal D}(x)=-\frac{\delta\mathcal D(p,q)}{\delta p}(x)\Big|_{p=\bar p}.
+\end{equation}
+The reward of $x$ says how much the divergence drops when the model puts slightly more mass on $x$.
+
+\textbf{Bayesian view.} For $\beta>0$ and a fixed reward, the optimum of \eqref{eq:obj} is
+$p^*(x)\propto \pref(x)\exp\!\big(\tfrac{\lambda}{\beta}r(x)\big)$. This is Bayes' rule: the base model is the prior and
+$\exp(\lambda r/\beta)$ is the likelihood. The objective is the usual variational one, expected log-likelihood minus KL to the
+prior, and fine-tuning is amortised inference: the network learns to sample the posterior. With the
+discriminator reward $r\approx\log(\data/\pref)$ it becomes a tempered posterior
+$p^*\propto\pref^{\,1-\lambda/\beta}\data^{\,\lambda/\beta}$, equal to $\data$ at $\lambda=\beta$. The case $\beta=0$, which gave our main
+results, has no explicit prior; the model stays near $\pref$ only through clipping and a limited number of updates.
+
+\section{Method}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small,>={Stealth[length=2mm]},
+ b/.style={draw=black!45,rounded corners=2pt,minimum height=1.05cm,align=center,inner xsep=5pt,fill=black!3},node distance=0.62cm]
+\node[b,fill=base!12] (pi) {policy $v_\theta$\\(UNet)};
+\node[b,right=of pi] (ro) {SDE rollout,\\64 images};
+\node[b,right=of ro] (phi) {frozen DINOv2\\features $z_i$};
+\node[b,right=of phi,fill=rl!14] (r) {reward $r_i$:\\attraction $-$ repulsion};
+\node[b,right=of r] (adv) {advantage $A_i$\\over the batch};
+\node[b,above=0.55cm of r] (ref) {real train features $y_j$ ($M=5000$)};
+\draw[->] (pi)--(ro); \draw[->] (ro)--(phi); \draw[->] (phi)--(r); \draw[->] (r)--(adv); \draw[->] (ref)--(r);
+\draw[->] (adv.south) -- ++(0,-0.5) -| node[pos=0.25,below]{4 epochs of clipped PPO updates on the stored trajectories} (pi.south);
+\end{tikzpicture}
+\caption{One iteration of the method. The reward compares the generated batch with real images and with itself, so it
+depends on the distribution and not on a single image. Gradients flow only through the policy, not through DINOv2.}
+\label{fig:pipe}
+\end{figure}
+
+The idea is to turn the mismatch between model and data into a per-image reward and to optimise it with a zeroth-order RL
+solver (Figure~\ref{fig:pipe}).
+
+\textbf{Features.} Distances between images are computed on features $z=\phi(x)\in\mathbb R^{384}$, the class token of a
+frozen DINOv2-S \citep{oquab2023} applied to the image upsampled to $224\times224$. Features of all 50\,000 training images are
+computed once and cached.
+
+\textbf{MMD and energy rewards.} For $\mathcal D=\tfrac12\mathrm{MMD}^2$ with kernel $k$ \citep{gretton2012} the first variation
+gives
+\begin{equation}
+r(x_i)=\underbrace{\frac1M\sum_{j=1}^{M}k(z_i,y_j)}_{\text{attraction to real data}}-
+\underbrace{\frac1{B-1}\sum_{j\ne i}k(z_i,z_j)}_{\text{repulsion within the batch}} .
+\label{eq:mmd}
+\end{equation}
+The first term rewards images similar to real ones; the second penalises images similar to others in the batch and works
+against mode collapse. We take $M=5000$ random real images per iteration and $B=64$. The default kernel is an average of three
+Gaussian (RBF) kernels with widths $\{0.5,1,2\}\cdot h$, where $h=64$ is the median distance between real features. The energy
+distance \citep{sejdinovic2013} is the same formula with $k(z,z')=-\|z-z'\|$ and has no width to choose. We also implemented
+inverse multiquadric, rational quadratic, Laplacian and Mat\'ern kernels.
+
+\textbf{Discriminator reward (DRL).} Following \citep{beltran2026}, a small MLP $s_\psi$ on the same features is trained to tell real images
+from generated ones. At the optimum its logit equals $\log\data/p$ in feature space, which is the first variation of the
+reverse KL. We tried two variants: \emph{static} (trained once against $\pref$, reward $s_\psi$) and \emph{online} (updated at every
+iteration on fresh samples and a replay buffer, reward $\log\sigma(s_\psi)$).
+
+\textbf{Solver.} We use Flow-GRPO \citep{liu2025}. With $\sigma_t=a\sqrt{(1-t)/t}$ the noise vanishes near the data, where the
+score is singular. In each iteration a batch of $B$ trajectories of $N$ steps is generated. The model is unconditional, so there are no prompts and the
+whole batch forms one group: $A_i=(r_i-\mathrm{mean}(r))/\mathrm{std}(r)$. All steps $k$ of a trajectory share the
+same advantage, and the loss is the clipped PPO objective \citep{schulman2017}
+\begin{equation}
+\mathcal L(\theta)=-\operatorname*{mean}_{i,k}\ \min\!\big(\rho_{i,k}A_i,\ \mathrm{clip}(\rho_{i,k},1-\varepsilon,1+\varepsilon)A_i\big)+\beta\,\mathrm{KL}_{i,k},
+\qquad \rho_{i,k}=\frac{\pi_\theta(x^i_{k+1}|x^i_k)}{\pi_{\mathrm{old}}(x^i_{k+1}|x^i_k)} .
+\end{equation}
+For $\beta>0$ the KL is taken to an anchor network: the base (\emph{static}) or a periodically refreshed copy of the policy
+(\emph{iterative}). Dividing by the standard deviation removes the scale of the reward. At $\beta=0$ the weight $\lambda$ therefore
+has no effect, and what matters is how the reward \emph{orders and spaces} images within a batch. We use this fact in
+Section~\ref{sec:kernels}.
+
+\section{Related work}
+
+\textbf{RL for diffusion and flow models.} DDPO \citep{black2024} and DPOK \citep{fan2023} treat denoising as a decision process and apply
+policy gradients. Flow-GRPO \citep{liu2025} and DanceGRPO \citep{xue2025} extend the group-relative advantage of GRPO \citep{shao2024} to
+flow models through the SDE \eqref{eq:sde}. They optimise per-image rewards (text alignment, preferences) with groups formed by a
+prompt. We keep the solver but use a reward that depends on the batch and a model without prompts. Adjoint Matching
+\citep{domingo2025} solves the KL-regularised problem with gradients of the reward and requires $\beta>0$; the zeroth-order solver
+needs no reward gradient and allows $\beta=0$.
+
+\textbf{Distributional rewards.} The closest works are recent. DRL \citep{beltran2026} uses a discriminator logit in a pretrained feature space as a
+reward in KL-regularised RL and reports large FID gains for SiT and other large models. DFR \citep{passaro2026} derives per-sample rewards from the first variation of FD, MMD and
+DreamSim diversity, and uses them to keep a model close to the pretrained distribution while it optimises another
+reward. Other works reward FID-like statistics directly, with leave-one-out estimates \citep{baran2026}, replacement of a subset of a large
+generated set \citep{li2026}, or a contrast between sets of samples \citep{bai2025}. We use the MMD first variation as the \emph{only} reward, with
+real data as the target, and measure it against additional flow matching training at equal compute. That comparison is the main thing we add, together with an analysis of
+the sampler and the kernel.
+
+\textbf{Matching distributions without RL.} MMD was used as a training loss for generators in MMD GANs \citep{binkowski2018}, and a discriminator
+can correct a diffusion model at sampling time \citep{kim2023}. Both require gradients through the features, ours does not.
+
+\section{Experimental setup}
+\label{sec:setup}
+
+\textbf{Code.} \url{https://github.com/Anya497/BMMLFinalProject} (public). Raw metrics behind every table and figure are in
+\texttt{results/}, scripts for the figures in \texttt{report/}.
+
+\textbf{Data.} CIFAR-10: 50\,000 training images, $32\times32$ RGB, 10 classes. Labels are not used. The images are unmodified apart from
+random horizontal flips during base training. For checks in 2D we use three synthetic distributions: 8 Gaussians on a circle (GMM-8),
+checkerboard and two moons.
+
+\textbf{Base model.} UNet from the \texttt{torchcfm} library \citep{tong2024}, 35.7M parameters, batch 128, Adam with learning rate $2\cdot10^{-4}$,
+weight EMA 0.9999. We trained it for 369 thousand steps on one RTX 4070 (12\,GB), saving a checkpoint every 5 thousand. The main starting point
+for RL is the checkpoint at 200k steps; an early grid used 20k.
+
+\textbf{Baselines.} (i) The base at 200k, from which RL starts. (ii) The same model trained further: 250k steps take as long as RL
+from 200k, and 300k and 350k show how much plain training is needed to catch up. One GRPO iteration with 20 steps takes 14.3\,s and one flow
+matching step 0.175\,s, so 600 iterations equal 49k steps in wall-clock time. This is conservative for RL: counted in network passes it would be about 25k
+steps, but our GRPO runs in full precision without compilation.
+
+\needspace{4\baselineskip}
+\textbf{Metrics.}
+\begin{itemize}
+\item \textbf{FID} \citep{heusel2017} on Inception features against the training set: the main metric, independent of the reward.
+\item \textbf{Precision and recall} \citep{kynkaanniemi2019} on the same features: quality and coverage.
+\item \textbf{$\fdd$} \citep{stein2023}: Fr\'echet distance on DINOv2 features. The reward is computed on the same features, so an improvement here
+is \emph{not} independent evidence. We report it to see how strongly the reward is being optimised.
+\end{itemize}
+Images for evaluation are generated with \texttt{dopri5} (tolerances $10^{-5}$, about 134 network evaluations), not with the training SDE. Final numbers
+use 50\,000 images; intermediate ones 10\,000, which biases FID upwards (the 200k base has 6.21 at 10k and 4.17 at 50k), so the two are never mixed
+in one comparison. On 2D data we report $W_2$ and unbiased $\mathrm{MMD}^2$.
+
+\begin{table}[t]\centering\small
+\caption{GRPO settings; all columns except the first are CIFAR-10, ``abl.'' marks ablation runs.}
+\label{tab:hyper}
+\begin{tabular}{lcccc}
+\toprule
+ & 2D & grid, 20k base & grid, 200k base & final runs\\
+\midrule
+SDE steps $N$ & 10 & 10 & 10 & 20 (abl.: 10)\\
+iterations & 500 & 1000 & 1000 & 600 (abl.: 1000)\\
+batch $B$ & 256 & 64 (DRL: 16) & 64 & 64\\
+learning rate (AdamW) & $10^{-5}$ & $10^{-6}$ & $10^{-6}$ & $2\cdot10^{-6}$ (abl.: 1 and 5)\\
+$\beta$ & 0; 0.01 & 0; 0.01 & 0; 0.01 & 0\\
+DRL variant & static & static & online & --\\
+dropout in the policy & no & 0.1 & 0.1 & off\\
+\midrule
+\multicolumn{5}{l}{Shared: $a=0.3$, 4 PPO epochs, $\varepsilon=0.2$; on CIFAR also policy EMA 0.999}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Sampler noise.} The default of Flow-GRPO, $a=0.7$, is too noisy for 10 steps on our model: FID-5k of the 100k base is 28.0 with $a=0.7$ and 15.8 with
+$a=0.3$ (18.9 for a 10-step Euler ODE). We use $a=0.3$. The last step of a rollout is deterministic, otherwise visible noise remains in the image.
+
+\section{Experimental results}
+
+\subsection{Main result: GRPO against longer flow matching}
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.62\linewidth]{figures/fid_vs_compute.pdf}
+\caption{FID-50k against training compute. Blue: the base model trained further with the flow matching loss. Orange: GRPO started from the
+200k checkpoint, placed at its wall-clock cost (600 iterations $\approx$ 49k flow matching steps). Lower is better. One evaluation seed.}
+\label{fig:main}
+\end{figure}
+
+\begin{table}[t]\centering\small
+\caption{Final comparison: 50\,000 images, \texttt{dopri5}, seed 0. Bold: best among models with at most 250k step equivalents. $\fdd$ shares its
+features with the reward.}
+\label{tab:main}
+\begin{tabular}{lccccc}
+\toprule
+model & compute, k steps & FID $\downarrow$ & $\fdd\downarrow$ & precision $\uparrow$ & recall $\uparrow$\\
+\midrule
+base 200k (start of RL) & 200 & 4.17 & 121.6 & .679 & .578\\
+base 250k (equal compute) & 250 & 3.92 & 112.0 & .677 & \textbf{.594}\\
+GRPO, energy & 249 & 3.77 & 104.1 & \textbf{.691} & .579\\
+GRPO, MMD, RBF $\{0.5,1,2\}h$ & 249 & 3.77 & \textbf{103.7} & .689 & .580\\
+GRPO, MMD, RBF $0.25h$ & 249 & \textbf{3.73} & 105.0 & .683 & .581\\
+\midrule
+base 300k & 300 & 3.83 & 105.7 & .681 & .591\\
+base 350k & 350 & 3.71 & 101.5 & .681 & .599\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All three runs improve FID-50k of the starting model by 0.39--0.44 and are 0.14--0.19 better than the base at equal compute
+(Table~\ref{tab:main}, Figure~\ref{fig:main}). Ordinary training reaches the same level between 300k and 350k steps, that is with two to three times more
+additional compute.
+
+The gain comes from quality rather than coverage. Precision goes up from .679 to .683--.691 while recall stays at .58, whereas longer flow matching raises recall
+to .59--.60 at almost the same precision. Samples from the same noise look nearly identical before and after fine-tuning (Figure~\ref{fig:samples}): RL makes small
+corrections and does not move the model far.
+
+\textbf{Noise level.} At 10k images a second seed moved FID by 0.03--0.16. The energy run was better than the 250k base on both seeds (5.94 and 5.83 against 6.07 and
+5.91). At 50k we have one seed. We consider the difference to the 250k base real but modest, and the differences between the three GRPO runs insignificant.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figures/samples.pdf}
+\caption{Samples from identical initial noise (\texttt{dopri5}, not cherry-picked: the first 12 of 40). Fine-tuning changes details, not the content.}
+\label{fig:samples}
+\end{figure}
+
+\subsection{The policy can overfit to its own sampler}
+\label{sec:steps}
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.94\linewidth]{figures/sampler_transfer.pdf}
+\caption{FID-10k of the 200k base and of energy-reward GRPO ($N$ is the number of SDE steps in training rollouts), measured with two samplers. (a) The sampler used
+in training with $N=10$. (b) The accurate ODE solver.}
+\label{fig:transfer}
+\end{figure}
+
+With $N=10$ training looks successful if one evaluates with the training sampler: FID falls from 10.57 to 8.65 and, with a larger learning
+rate, to 7.78. With the accurate solver the same models are \emph{worse} than the base, 6.38 and 6.92 against 6.21, and the stronger the optimisation, the worse the
+result (Figure~\ref{fig:transfer}). A 10-step Euler--Maruyama scheme has a large discretisation error. The cheapest way to raise the reward is to change the velocity so that it
+cancels this error, and that correction is harmful once the ODE is solved accurately.
+
+With $N=20$ the discretisation error is smaller, and the improvement carries over: 5.94. The learning rate and the number of iterations differ too, so this is not a pure ablation of
+$N$, but both 10-step learning rates, one below and one above, fail in the same way. The practical conclusion is to evaluate with a sampler other than the training one.
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.5\linewidth]{figures/training.pdf}
+\caption{Mean batch reward in the energy runs on the 200k base, moving average over 5 logged points. The run with the highest reward has the worst FID.}
+\label{fig:training}
+\end{figure}
+
+Neither the reward nor $\fdd$ reveals the problem. The reward grows in all runs and is highest in the one with the worst FID (Figure~\ref{fig:training}). $\fdd$ improves in all of these runs, and most of all, from 127.8 to 107.5, in the same run. This is overfitting to the features of the
+reward.
+
+\subsection{Why different kernels give the same model}
+\label{sec:kernels}
+
+\begin{table}[t]\centering\small
+\caption{Spearman correlation of rewards within a batch (mean over 16 batches of 64 samples of the 200k base, $N=20$) and FID after GRPO with that kernel. ``Mean shift'' is the linear reward
+$z^\top(\mu_{\mathrm{data}}-\mu_{\mathrm{batch}})$. Dashes: GRPO was not run. Multi-scale kernels use lengths $\{0.5,1,2\}h$.}
+\label{tab:kernels}
+\begin{tabular}{lcccc}
+\toprule
+kernel & $\rho$ with energy & $\rho$ with mean shift & FID-10k & FID-50k\\
+\midrule
+energy, $-\|z-z'\|$ & 1 & .986 & 5.94 & 3.77\\
+RBF, multi-scale & .996 & .975 & 5.93 & 3.77\\
+inverse multiquadric / rational quadratic & .999 / .998 & .982 / .978 & -- & --\\
+Mat\'ern $\nu=\tfrac12$ / $\tfrac32$ / $\tfrac52$ & .995 / .996 / .996 & .972 / .974 / .974 & -- & --\\
+$-\|z-z'\|^2$ (mean matching only) & .993 & .996 & -- & --\\
+cubic polynomial (as in KID \citep{binkowski2018}) & .942 & .937 & -- & --\\
+RBF, $0.25h$ & .874 & .822 & 5.90 & 3.73\\
+RBF, $0.1h$ & .012 & .027 & 6.36 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The energy and RBF rewards gave the same FID to two decimals. This is not a coincidence. At $\beta=0$ only the relative values of rewards within a batch matter, and for these two kernels the
+orderings are almost the same (Table~\ref{tab:kernels}). Both are close to the reward for matching the mean of the features. Indeed, for $k=-\|z-z'\|^2$ formula \eqref{eq:mmd} reduces to
+$2z^\top(\mu_{\mathrm{data}}-\mu_{\mathrm{batch}})+\mathrm{const}$. In 384 dimensions distances concentrate in a narrow range (median 60 within a batch, 39 to the nearest real image, $h=64$), and
+a wide kernel is nearly linear in $\|z-z'\|^2$ over that range.
+
+The same holds for the heavy-tailed kernels, all with $\rho\ge.995$. We expect no difference from them at this bandwidth and did not spend compute on full runs. What changes the signal is the
+width. At $0.25h$ the reward is noticeably different ($\rho=.87$) but works equally well. At $0.1h$ it depends only on the nearest real images, repulsion
+within the batch vanishes, and FID is worse than the base (6.36 against 6.21).
+
+So the reward that works here mostly corrects the mean of DINOv2 features. Richer statistics would need another feature space or a larger batch rather than another kernel with the median width.
+
+\subsection{Discriminator reward}
+
+\begin{table}[t]\centering\small
+\caption{First grid: 20k base, 10-step rollouts, 10\,000 images. ODE is Euler with 100 steps; SDE is the 10-step training sampler.}
+\label{tab:grid20}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{ODE} & \multicolumn{3}{c}{SDE}\\
+model & FID & precision & recall & FID & precision & recall\\
+\midrule
+base 20k & 20.63 & .571 & .557 & 28.86 & .493 & .498\\
+MMD, $\beta=0$ & 18.43 & .584 & .538 & 19.07 & .557 & .505\\
+MMD, $\beta=0.01$ & 19.51 & .579 & .529 & 20.84 & .532 & .493\\
+energy, $\beta=0$ & 18.50 & .591 & .540 & 19.17 & .563 & .497\\
+energy, $\beta=0.01$ & 19.54 & .583 & .530 & 20.76 & .531 & .494\\
+DRL, $\beta=0$ & 48.49 & .625 & .428 & 57.18 & .651 & .398\\
+DRL, $\beta=0.01$ & 26.25 & .591 & .501 & 28.64 & .581 & .482\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]\centering\small
+\caption{Second grid: 200k base, 10-step rollouts, 10\,000 images, \texttt{dopri5}. The base has FID 6.21 and $\fdd$ 127.8; no run improves FID.}
+\label{tab:grid200}
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{$\beta=0$} & \multicolumn{2}{c}{$\beta=0.01$, static anchor}\\
+reward & FID & $\fdd$ & FID & $\fdd$\\
+\midrule
+MMD & 6.49 & 118.1 & 6.55 & 119.9\\
+energy & 6.42 & 118.6 & 6.55 & 120.5\\
+DRL, online & 6.82 & 144.0 & 6.47 & 138.7\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]\centering\small
+\caption{Online discriminator reward at different $\beta$: 200k base, static anchor for $\beta>0$, 10-step rollouts, dropout off in the policy, 10\,000 images, \texttt{dopri5}.}
+\label{tab:drl}
+\begin{tabular}{lcccc}
+\toprule
+model & FID $\downarrow$ & $\fdd\downarrow$ & precision $\uparrow$ & recall $\uparrow$\\
+\midrule
+base 200k & 6.21 & 127.8 & .684 & .607\\
+DRL, $\beta=0$ & 10.97 & 190.7 & .660 & .568\\
+DRL, $\beta=0.01$ & 8.03 & 155.5 & .673 & .583\\
+DRL, $\beta=0.025$ & 6.52 & 133.6 & .684 & .598\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The discriminator reward was the first one we tried, and it did not improve FID in any of our CIFAR-10 settings.
+\begin{itemize}
+\item \textbf{Static discriminator, 20k base} (Table~\ref{tab:grid20}). At $\beta=0$ the model collapses: FID goes from 20.6 to 48.5, recall falls from .557 to .428, and precision
+rises. The discriminator separates the base samples from data with 99\% accuracy and gives logits up to $\pm18$. It is trained once and contains no repulsion term, so nothing stops the policy from moving to a
+few images it considers real. A penalty with $\beta=0.01$ limits the damage (26.3) but does not turn it into an improvement. MMD and energy improve FID by about 2 in the same grid.
+\item \textbf{Online discriminator, 200k base} (Table~\ref{tab:grid200}). With a discriminator updated during training the damage is much smaller, but FID is still worse than the base: 6.82 at $\beta=0$ and 6.47 at $\beta=0.01$.
+It is also the only reward in this grid for which $\fdd$ gets worse.
+\item \textbf{Online discriminator, stronger regularisation} (Table~\ref{tab:drl}). We repeated the online variant with dropout off in the policy, as in the final runs, and added $\beta=0.025$. The result
+depends strongly on $\beta$: FID is 10.97 without regularisation, 8.03 at $\beta=0.01$ and 6.52 at $\beta=0.025$. All four metrics improve with $\beta$, but they approach the values of the base and do not
+pass them. In this range the KL term limits the harm done by the reward, and we see no setting in which the reward itself helps.
+\end{itemize}
+This does not contradict \citep{beltran2026}, where a discriminator reward works for much larger models. Our runs differ in scale, in the 10-step sampler, and in the range of $\beta$, which we tested only up to 0.025. We did not try the discriminator
+with the 20-step rollouts that made the other rewards work.
+
+\subsection{Two-dimensional check}
+
+\begin{figure}[!tb]\centering
+\includegraphics[width=0.6\linewidth]{figures/toy_scatter.pdf}
+\caption{2D data, 2000 samples per panel: data, undertrained base (1000 flow matching steps), and the base after 500 GRPO iterations at $\beta=0$. With the static discriminator the samples leave the region of the data.}
+\label{fig:toy}
+\end{figure}
+
+\begin{table}[!tb]\centering\small
+\caption{2D data: $\mathrm{MMD}^2\times10^3$ (noise of the estimate about 0.3) and, for DRL, also $W_2$. Columns are $\beta=0$ / $\beta=0.01$ static / $\beta=0.01$ iterative anchor.}
+\label{tab:toy}
+\begin{tabular}{lccccc}
+\toprule
+ & \multicolumn{4}{c}{$\mathrm{MMD}^2\times10^3$} & $W_2$\\
+ \cmidrule(lr){2-5}\cmidrule(lr){6-6}
+dataset & base & MMD & energy & DRL & DRL (base)\\
+\midrule
+GMM-8 & 2.98 & 2.42 / 2.57 / 2.45 & 2.25 / 2.01 / 2.24 & 271 / 331 / 382 & 15.2 / 2.9 / 6.3 (0.38)\\
+checkerboard & 4.03 & 4.95 / 4.78 / 4.93 & 5.00 / 4.83 / 5.01 & 312 / 526 / 440 & 17.2 / 4.2 / 9.2 (0.28)\\
+moons & 1.65 & 2.31 / 2.17 / 2.28 & 1.77 / 1.65 / 1.82 & 333 / 553 / 389 & 31.1 / 7.3 / 20.9 (0.21)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On 2D data (Table~\ref{tab:toy}, Figure~\ref{fig:toy}) we ran all combinations of reward, dataset and regime of $\beta$, 27 in total.
+\begin{itemize}
+\item MMD and energy improve GMM-8, change moons little and make checkerboard slightly worse. The bases are already close to the data in these metrics, so there is little to gain. The three regimes of $\beta$ differ by less than
+the noise, so the theoretical advantage of $\beta=0$ (no bias towards the base) is not visible at this scale.
+\item The static discriminator diverges on all datasets. Its validation accuracy is only 51--54\%, so it has learned almost nothing, but its logit is unbounded far from the data, and the policy goes there. The static
+anchor reduces $W_2$ by a factor of 4--5, the iterative one less, because the anchor moves together with the policy. This is the same failure as on CIFAR-10, in a form that can be seen directly.
+\end{itemize}
+
+\needspace{9\baselineskip}
+\subsection{Findings and limitations}
+
+\textbf{Findings.}
+\begin{enumerate}
+\item Distributional rewards improve a 200k flow matching model more than the same time of further flow matching: FID-50k 3.73--3.77 against 3.92.
+\item Training rollouts need enough steps. With 10 steps RL fits the error of the sampler, and the gain disappears under an accurate solver.
+\item MMD kernels of median width are equivalent to each other in this feature space and mostly match the mean.
+\item Rewards with a repulsion term (MMD, energy) were stable without regularisation. The discriminator reward was not, and KL regularisation only reduced the damage.
+\end{enumerate}
+
+\textbf{Limitations.}
+\begin{itemize}
+\item One dataset, one base model, one training seed per configuration and one evaluation seed at 50k images.
+\item Both the reward and FID use the training set as reference, as is standard for CIFAR-10. We did not test for memorisation. The configuration was chosen by FID-10k, the same metric in a smaller version, though from a handful of
+runs.
+\item The two grids used 10-step rollouts and kept dropout active in the policy, unlike the final runs, so their numbers are not directly comparable with Table~\ref{tab:main}. We did not repeat them with $\beta>0$ and make no claim about the best $\beta$ for MMD and energy on CIFAR-10.
+\item The advantage normalisation breaks the link between $\lambda/\beta$ and the theoretical optimum, so the formula for $p^*$ is a motivation here and was not verified.
+\item RL was run for 600 iterations. We do not know whether the advantage over flow matching grows, saturates or reverses later.
+\end{itemize}
+
+\textbf{Next steps} would be features other than DINOv2, for example the bottleneck of our own UNet, the discriminator reward with 20-step rollouts and stronger regularisation, and longer runs.
+
+\FloatBarrier
+\section{AI disclosure}
+
+We used AI assistants in this project.
+\begin{itemize}
+\item \textbf{Igor Dubinkin} used Claude Code (Anthropic) to explain theory, to search for relevant literature, to write and review code, to
+analyse and compare results, and to prepare the initial drafts of the slides and report.
+\item \textbf{Anna Chistyakova} used OpenCode with the Big Pickle model for pipeline implementation, code review, visualisation and aggregation of results, and explanation of pipeline details, and
+Gemini to interpret results and explain theory.
+\end{itemize}
+The choice of the research question, the decisions on which experiments to run, and the responsibility for the content are ours. All numbers come from our own runs.
+
+\section{Contributions}
+
+\textbf{Anna Chistyakova}
+\begin{itemize}
+\item Implemented the Flow-GRPO solver: rollouts, batch advantages, clipped PPO objective, KL to static and iterative anchors, and step-by-step backward passes that make batch 64 fit on one GPU.
+\item Wrote the 2D and CIFAR-10 training pipelines: training scripts, experiment grids, launchers, tests, and report generators.
+\item Was responsible for the discriminator reward: implemented the online variant with a replay buffer and non-saturating reward, and ran all discriminator experiments on CIFAR-10.
+\item Ran both CIFAR-10 grids (rewards $\times$ $\beta$ on the 20k and 200k bases), which showed the collapse of the static discriminator and the stability of MMD and energy.
+\item Implemented the family of heavy-tailed MMD kernels, evaluation of all checkpoints of a run, and tests.
+\end{itemize}
+
+\textbf{Igor Dubinkin}
+\begin{itemize}
+\item Trained the base model and built the infrastructure: data, feature caches, FID, $\fdd$, precision and recall, 2D datasets and metrics.
+\item Implemented the SDE sampler with log-probabilities, the MMD and energy rewards, and the static discriminator.
+\item Ran the final energy and MMD experiments (number of steps, learning rate, narrow kernels) and made training resumable.
+\item Ran the 50k-image evaluations and the comparison with the base at equal compute, and did the kernel analysis.
+\end{itemize}
+
+\textbf{Jointly:} choice of the setting, interpretation of results, presentation, and this report.
+
+\bibliographystyle{unsrtnat}
+{\small\setlength{\bibsep}{2pt}\bibliography{refs}}
+\end{document}

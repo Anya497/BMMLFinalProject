@@ -20,12 +20,11 @@ FID on 50 000 images, `dopri5`, seed 0. All GRPO runs start from the 200k-step b
 | GRPO, MMD with RBF kernel 0.25h | **3.73** | .683 | .581 |
 | base, 350k steps | 3.71 | .681 | .599 |
 
-What made it work:
-- **20 SDE steps in training rollouts.** With 10 steps the policy fits the error of its own sampler, and FID under an
-  accurate ODE solver gets worse than the base.
-- **Dropout off in the policy.** Otherwise the PPO ratio differs from 1 before any update.
+Training rollouts need enough SDE steps (20 here). With 10 steps the policy fits the error of its own sampler, and FID
+under an accurate ODE solver gets worse than the base.
 
-The discriminator reward did not improve FID in our settings. Raw numbers are in [`results/`](results/).
+The discriminator reward did not improve FID in our settings. Details are in the
+[report](report/report.pdf), raw numbers in [`results/`](results/).
 
 ## Setup
 
@@ -75,7 +74,7 @@ Grids over rewards, kernels and β, and checkpoint curves are described in [`not
 | `scripts/eval_fm.py`, `scripts/eval_cifar_curve.sh` | evaluation of one or all checkpoints |
 | `scripts/kernel_correlation.py`, `scripts/dropout_ratio.py` | analysis of kernels and of the dropout error |
 | `results/` | metrics and training logs behind the tables and figures |
-| `report/` | scripts and figures of the report |
+| `report/` | the report (`report.pdf`), its LaTeX source, figures and their scripts |
 | `notes/` | project description, handoff notes, frozen run parameters |
 
 Conventions: `t=0` is noise and `t=1` is data; velocity networks are called as `net(t, x)`; images are in `[-1, 1]`.

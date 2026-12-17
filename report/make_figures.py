@@ -79,23 +79,13 @@ def sampler_transfer():
 
 
 def training():
-    d = json.load(open(R / "dropout_ratio.json"))
-    fig, axes = plt.subplots(1, 2, figsize=(6.3, 2.3), gridspec_kw=dict(wspace=0.28))
-    ax = axes[0]
-    k = [r["k"] for r in d["train"]]
-    ax.plot(k, [r["abs_log_ratio"] for r in d["train"]], color=RL, lw=1.8, marker="o", ms=5, mec="white", mew=0.8, label="dropout on (bug)")
-    ax.plot(k, [r["abs_log_ratio"] for r in d["eval"]], color=BASE, lw=1.8, marker="o", ms=5, mec="white", mew=0.8, label="dropout off (fixed)")
-    ax.axhline(0.182, color=MUTED, lw=0.8, ls=(0, (4, 2)), label=r"clipping threshold, $\log(1+\varepsilon)$")
-    ax.set_xlabel("SDE step k"); ax.set_ylabel(r"mean $|\log\rho|$, nats")
-    ax.legend(fontsize=7.5, loc="upper left"); ax.set_title("(a) likelihood-ratio noise")
-    ax = axes[1]
+    fig, ax = plt.subplots(figsize=(3.5, 2.2))
     for name, lab, c in (("energy", "10 steps, lr 1e-6", ALT), ("energy_lr5e-6", "10 steps, lr 5e-6", "#6a4ce2"), ("energy_s20_lr2e-6", "20 steps, lr 2e-6", RL)):
         r = rows(f"train_logs/{name}.jsonl")
         y = [q["reward_mean"] for q in r]
         sm = [sum(y[max(0, i - 4):i + 1]) / len(y[max(0, i - 4):i + 1]) for i in range(len(y))]
         ax.plot([q["iter"] for q in r], sm, color=c, lw=1.6, label=lab)
-    ax.set_xlabel("GRPO iteration"); ax.set_ylabel("mean Energy reward"); ax.legend(fontsize=7.5, loc="lower right")
-    ax.set_title("(b) reward during training")
+    ax.set_xlabel("GRPO iteration"); ax.set_ylabel("mean energy reward"); ax.legend(fontsize=7.5, loc="lower right")
     save(fig, "training")
 
 

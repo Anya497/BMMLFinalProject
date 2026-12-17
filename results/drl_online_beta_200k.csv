@@ -1,0 +1,4 @@
+sampler,n,run,fid,fd_dino,precision,recall
+dopri5,10000,drl_beta0,10.97,190.67,0.660,0.568
+dopri5,10000,drl_beta0.01,8.03,155.49,0.673,0.583
+dopri5,10000,drl_beta0.025,6.52,133.55,0.684,0.598

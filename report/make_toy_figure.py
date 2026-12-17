@@ -20,7 +20,7 @@ for ds in DS:
                         "--ckpt_dir", str(OUT / f"{ds}_{rw}")], check=True, stdout=subprocess.DEVNULL)
         print(ds, rw, "trained", flush=True)
 plt.rcParams["font.family"] = "Liberation Sans"
-fig, axes = plt.subplots(3, 4, figsize=(6.3, 4.75))
+fig, axes = plt.subplots(3, 4, figsize=(4.3, 3.3))
 cols = ["data", "base (1000 FM steps)", "Energy-GRPO, β = 0", "DRL-GRPO, β = 0"]
 for i, ds in enumerate(DS):
     g = torch.Generator().manual_seed(1)
@@ -36,12 +36,12 @@ for i, ds in enumerate(DS):
         ax = axes[i, j]
         ax.scatter(p[:, 0], p[:, 1], s=0.5, linewidths=0, rasterized=True, color="#257de0" if j < 2 else "#f47230")
         ax.set_xlim(-lim, lim); ax.set_ylim(-lim, lim); ax.set_xticks([]); ax.set_yticks([]); ax.set_aspect("equal")
-        ax.set_title(cols[j] if i == 0 else "", fontsize=8.5)
+        ax.set_title(cols[j].replace(" (1000 FM steps)", "") if i == 0 else "", fontsize=7.5)
         inside = ((p.abs() <= lim).all(1)).float().mean().item()
         if inside < 0.5:
             ax.text(0.5, 0.5, f"{100 * inside:.0f}% of samples\ninside the plot area", ha="center", va="center",
-                    transform=ax.transAxes, fontsize=8, color="#666666")
-    axes[i, 0].set_ylabel(ds, fontsize=8.5)
+                    transform=ax.transAxes, fontsize=6.5, color="#666666")
+    axes[i, 0].set_ylabel({"gmm8": "GMM-8"}.get(ds, ds), fontsize=7.5)
 plt.tight_layout()
 plt.savefig("report/figures/toy_scatter.pdf", dpi=300, bbox_inches="tight", pad_inches=0.03)
 print("saved")
