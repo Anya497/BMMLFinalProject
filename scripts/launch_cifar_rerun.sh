@@ -27,10 +27,12 @@
 #   RESUME=1 bash scripts/launch_cifar_rerun.sh           # skip modes whose last.pt exists
 #   MODES="beta0 beta_static" bash scripts/launch_cifar_rerun.sh
 #   OUT=runs/other bash scripts/launch_cifar_rerun.sh
+#   SAVE_WEIGHTS=0 bash scripts/launch_cifar_rerun.sh     # metrics only: no weights, no eval
 #
 # Env overrides: BASE, OUT, DISC, MODES, REWARDS, MMD_KERNELS, MMD_SCALES, MMD_BANDWIDTH,
 #                MMD_N_REF, MMD_BETA, MMD_ALPHA, MMD_P, BATCH, ITERS, EVAL_N, EVAL_SAMPLER_ODE,
-#                EVAL_ALL_CHECKPOINTS, DRL_CLIP, DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE,
+#                EVAL_ALL_CHECKPOINTS, SIGMA_A, EVAL_STEPS_SDE, LOGP_NORMALIZE, BASE_EVAL,
+#                SAVE_WEIGHTS, DRL_CLIP, DRY_RUN, RESUME, SKIP_DISC, SKIP_EVAL, FORCE,
 #                PYTHON_CMD.
 
 set -euo pipefail
@@ -55,6 +57,15 @@ ITERS="${ITERS:-1000}"
 EVAL_N="${EVAL_N:-10000}"
 EVAL_SAMPLER_ODE="${EVAL_SAMPLER_ODE:-dopri5}"
 EVAL_ALL_CHECKPOINTS="${EVAL_ALL_CHECKPOINTS:-1}"
+SIGMA_A="${SIGMA_A:-0.3}"
+EVAL_STEPS_SDE="${EVAL_STEPS_SDE:-10}"
+# "sum" matches the 200k runs. "mean" rescales the effective clip and KL by prod(shape),
+# so it is a separate hyperparameter regime and must be re-tuned (see GRPO_RUN_PARAMS.md).
+LOGP_NORMALIZE="${LOGP_NORMALIZE:-sum}"
+# Evaluate the base with the same SDE-10/a protocol as the runs (writes $OUT/base_eval.jsonl).
+BASE_EVAL="${BASE_EVAL:-1}"
+# 0 = metrics-only run: forward --no-save_weights (no policy/disc checkpoints) and skip evaluation.
+SAVE_WEIGHTS="${SAVE_WEIGHTS:-1}"
 DRL_CLIP="${DRL_CLIP:-}"
 DRY_RUN="${DRY_RUN:-0}"
 RESUME="${RESUME:-0}"
@@ -64,6 +75,11 @@ FORCE="${FORCE:-0}"
 PYTHON_CMD="${PYTHON_CMD:-uv run python}"
 
 read -r -a PY <<< "$PYTHON_CMD"
+
+if [[ "$SAVE_WEIGHTS" == "0" && "$SKIP_EVAL" != "1" ]]; then
+  echo "[run] SAVE_WEIGHTS=0: skipping evaluation (no checkpoints to load)"
+  SKIP_EVAL=1
+fi
 
 run() {
   if [[ "$DRY_RUN" == "1" ]]; then
@@ -87,6 +103,14 @@ echo "iters:    $ITERS"
 echo "eval_n:   $EVAL_N"
 echo "eval_ode: $EVAL_SAMPLER_ODE"
 echo "eval_all: $EVAL_ALL_CHECKPOINTS"
+echo "sde:      steps=$EVAL_STEPS_SDE a=$SIGMA_A"
+echo "logp:     $LOGP_NORMALIZE"
+if [[ "$SKIP_EVAL" == "1" ]]; then
+  echo "base_eval: 0 (evaluation skipped)"
+else
+  echo "base_eval: $BASE_EVAL"
+fi
+echo "save_wts: $SAVE_WEIGHTS"
 echo "resume:   $RESUME"
 echo "dry_run:  $DRY_RUN"
 echo
@@ -116,9 +140,20 @@ if [[ "$DRY_RUN" != "1" && "$RESUME" != "1" && "$FORCE" != "1" \
   exit 1
 fi
 
+if [[ "$BASE_EVAL" == "1" && "$SKIP_EVAL" != "1" && ! -f "$OUT/base_eval.jsonl" ]]; then
+  echo "[base] evaluating $BASE (sde-$EVAL_STEPS_SDE a=$SIGMA_A, $EVAL_SAMPLER_ODE) -> $OUT/base_eval.jsonl"
+  run "${PY[@]}" scripts/eval_fm.py --ckpt "$BASE" --n "$EVAL_N" --steps "$EVAL_STEPS_SDE" \
+      --sampler sde --sde_a "$SIGMA_A" --out "$OUT/base_eval.jsonl"
+  run "${PY[@]}" scripts/eval_fm.py --ckpt "$BASE" --n "$EVAL_N" --steps 100 \
+      --sampler "$EVAL_SAMPLER_ODE" --out "$OUT/base_eval.jsonl"
+fi
+
 if [[ "$SKIP_DISC" != "1" && " $REWARDS " == *" drl "* ]]; then
   if [[ -f "$DISC" ]]; then
     echo "[drl] reusing warm-start discriminator: $DISC"
+  elif [[ "$SAVE_WEIGHTS" == "0" ]]; then
+    echo "[drl] no warm-start discriminator at $DISC; running online DRL from scratch (weights are not saved)"
+    SKIP_DISC=1
   else
     name="$(basename "$DISC" .pt)"
     echo "[drl] training warm-start discriminator -> $DISC"
@@ -132,7 +167,8 @@ run_reward() {
        --base "$BASE" --out_dir "$out_dir"
        --reward "$reward" --modes $MODES
        --batch "$BATCH" --iters "$ITERS" --eval_n "$EVAL_N"
-       --eval_sampler_ode "$EVAL_SAMPLER_ODE")
+       --sigma_a "$SIGMA_A" --logp_normalize "$LOGP_NORMALIZE"
+       --eval_sampler_ode "$EVAL_SAMPLER_ODE" --eval_steps_sde "$EVAL_STEPS_SDE")
   if [[ "$reward" == "drl" ]]; then
     cmd+=(--drl_mode online --drl_kind nonsat)
     if [[ -n "$DRL_CLIP" ]]; then
@@ -162,6 +198,9 @@ run_reward() {
     cmd+=(--skip_eval)
   elif [[ "$EVAL_ALL_CHECKPOINTS" == "1" ]]; then
     cmd+=(--eval_all_checkpoints)
+  fi
+  if [[ "$SAVE_WEIGHTS" == "0" ]]; then
+    cmd+=(--no-save_weights)
   fi
   run "${cmd[@]}"
 }

@@ -36,6 +36,10 @@ def test_toy_table_matches_saved_metrics():
     assert cell == expected
 
 
+@pytest.mark.skipif(
+    not (ROOT / "runs" / "cifar_grpo_20k").exists(),
+    reason="logs of the 20k-base CIFAR grid are not present in this checkout",
+)
 def test_generator_is_deterministic(tmp_path):
     out = tmp_path / "presentation"
 
