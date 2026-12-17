@@ -236,3 +236,9 @@ wandb/
 *.pt
 *.pth
 *.npz
+
+# LaTeX
+*.aux
+*.bbl
+*.blg
+*.out
