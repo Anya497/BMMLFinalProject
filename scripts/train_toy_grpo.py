@@ -1,4 +1,4 @@
-"""Train Flow-GRPO on 2D toy datasets (GRPO.md item 3).
+"""Train Flow-GRPO on 2D toy datasets (notes/GRPO.md item 3).
 
 Rewards: mmd | energy | drl, with phi=id (2D points). Modes: beta0 | beta_static | beta_iterative.
 Reports MMD^2 and W2 against reference data.

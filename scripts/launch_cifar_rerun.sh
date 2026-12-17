@@ -60,7 +60,7 @@ EVAL_ALL_CHECKPOINTS="${EVAL_ALL_CHECKPOINTS:-1}"
 SIGMA_A="${SIGMA_A:-0.3}"
 EVAL_STEPS_SDE="${EVAL_STEPS_SDE:-10}"
 # "sum" matches the 200k runs. "mean" rescales the effective clip and KL by prod(shape),
-# so it is a separate hyperparameter regime and must be re-tuned (see GRPO_RUN_PARAMS.md).
+# so it is a separate hyperparameter regime and must be re-tuned (see notes/GRPO_RUN_PARAMS.md).
 LOGP_NORMALIZE="${LOGP_NORMALIZE:-sum}"
 # Evaluate the base with the same SDE-10/a protocol as the runs (writes $OUT/base_eval.jsonl).
 BASE_EVAL="${BASE_EVAL:-1}"

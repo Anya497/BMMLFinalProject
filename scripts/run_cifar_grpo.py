@@ -1,4 +1,4 @@
-"""Sequential CIFAR-10 Flow-GRPO run (GRPO.md item 4).
+"""Sequential CIFAR-10 Flow-GRPO run (notes/GRPO.md item 4).
 
 Runs one reward (DRL, MMD or Energy) on the chosen base for beta=0, then beta>0 (static or
 iterative anchor), then evaluates each final checkpoint once with the SDE-10/a=0.3 policy

@@ -1,4 +1,4 @@
-"""Run the full 3x3x3 toy GRPO matrix from GRPO.md item 3.
+"""Run the full 3x3x3 toy GRPO matrix from notes/GRPO.md item 3.
 
 Each run writes metrics JSON, log, and (optionally) model checkpoints.
 Pass --out_dir to keep runs from different batches separate.

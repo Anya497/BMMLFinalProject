@@ -1,4 +1,4 @@
-"""Flow-GRPO fine-tuning on CIFAR-10 (GRPO.md item 4).
+"""Flow-GRPO fine-tuning on CIFAR-10 (notes/GRPO.md item 4).
 
 Example (online DRL, non-saturating reward, optional warm-start discriminator):
   uv run python scripts/train_cifar_grpo.py --base checkpoints/fm_cifar/ema_0200000.pt \

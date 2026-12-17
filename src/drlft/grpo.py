@@ -1,4 +1,4 @@
-"""Flow-GRPO training loop for flow-matching policies (GRPO.md, project3_distributional_rl.md §2).
+"""Flow-GRPO training loop for flow-matching policies (notes/GRPO.md, notes/project3_distributional_rl.md §2).
 
 Conventions follow the rest of the package: t=0 noise, t=1 data, net(t, x) predicts v = x1 - x0.
 The policy is the marginal-preserving SDE from `drlft.sde`; GRPO optimizes it with group advantages
@@ -33,7 +33,7 @@ class GRPOConfig:
     n_steps: int = 10
     sigma_a: float = 0.3
     ode_last_step: bool = True
-    amp_policy: bool = False  # keep False for GRPO: logp sum over dims is bf16-sensitive (GRPO.md #5)
+    amp_policy: bool = False  # keep False for GRPO: logp sum over dims is bf16-sensitive (notes/GRPO.md #5)
 
     # PPO / optimization
     ppo_epochs: int = 4
@@ -51,7 +51,7 @@ class GRPOConfig:
     # Can be an int (random subset size per PPO epoch) or an explicit sequence of step indices.
     train_steps: int | Sequence[int] | None = None
 
-    # KL regularizer (GRPO.md #2 / project3 doc §0,2)
+    # KL regularizer (notes/GRPO.md #2 / project3 doc §0,2)
     beta: float = 0.0  # KL coefficient; 0 disables KL and net_ref forward
 
     # Backward each PPO step term as soon as it is built and accumulate gradients, instead of summing
