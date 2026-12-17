@@ -389,7 +389,7 @@ DRL, online & 6.82 & 144.0 & 6.47 & 138.7\\
 \end{table}
 
 \begin{table}[t]\centering\small
-\caption{Online discriminator reward at different $\beta$: 200k base, static anchor for $\beta>0$, 10-step rollouts, dropout off in the policy, 10\,000 images, \texttt{dopri5}.}
+\caption{Online discriminator reward at different $\beta$: 200k base, static anchor for $\beta>0$, 10-step rollouts, dropout off in the policy, discriminator learning rate $10^{-5}$ (in Table~\ref{tab:grid200} it is $10^{-4}$), 10\,000 images, \texttt{dopri5}.}
 \label{tab:drl}
 \begin{tabular}{lcccc}
 \toprule
@@ -410,8 +410,8 @@ rises. The discriminator separates the base samples from data with 99\% accuracy
 few images it considers real. A penalty with $\beta=0.01$ limits the damage (26.3) but does not turn it into an improvement. MMD and energy improve FID by about 2 in the same grid.
 \item \textbf{Online discriminator, 200k base} (Table~\ref{tab:grid200}). With a discriminator updated during training the damage is much smaller, but FID is still worse than the base: 6.82 at $\beta=0$ and 6.47 at $\beta=0.01$.
 It is also the only reward in this grid for which $\fdd$ gets worse.
-\item \textbf{Online discriminator, stronger regularisation} (Table~\ref{tab:drl}). We repeated the online variant with dropout off in the policy, as in the final runs, and added $\beta=0.025$. The result
-depends strongly on $\beta$: FID is 10.97 without regularisation, 8.03 at $\beta=0.01$ and 6.52 at $\beta=0.025$. All four metrics improve with $\beta$, but they approach the values of the base and do not
+\item \textbf{Online discriminator, stronger regularisation} (Table~\ref{tab:drl}). We repeated the online variant with dropout off in the policy, as in the final runs, with a discriminator learning rate of $10^{-5}$ instead of $10^{-4}$, and added $\beta=0.025$.
+Two settings changed at once, so the differences from Table~\ref{tab:grid200} at equal $\beta$ cannot be attributed to either of them. Within the new runs the result depends strongly on $\beta$: FID is 10.97 without regularisation, 8.03 at $\beta=0.01$ and 6.52 at $\beta=0.025$. All four metrics improve with $\beta$, but they approach the values of the base and do not
 pass them. In this range the KL term limits the harm done by the reward, and we see no setting in which the reward itself helps.
 \end{itemize}
 This does not contradict \citep{beltran2026}, where a discriminator reward works for much larger models. Our runs differ in scale, in the 10-step sampler, and in the range of $\beta$, which we tested only up to 0.025. We did not try the discriminator
